@@ -304,7 +304,8 @@ class Boxen:
         t = self.tunnels.get(nl.context.server.id)
         if t is None or t.decided:
             return
-        if self.name_check == "off":
+        bound = self.swapper is not None and t.host in self.swapper.hosts
+        if self.name_check == "off" and not bound:
             t.decided = True
             nl.layer = CountedTunnel(nl.context, t, self.watch)
             return
@@ -323,7 +324,7 @@ class Boxen:
             return
         t.held = bytearray()
         t.decided = True
-        if not reason and self.swapper is not None and t.host in self.swapper.hosts:
+        if not reason and bound:
             # A secret's host: mitmproxy's own TLS layers, as it would choose
             # them, so its requests can be checked and their placeholders
             # swapped. Every other host stays a tunnel it can't read.
@@ -332,7 +333,10 @@ class Boxen:
             server_tls.child_layer = ClientTLSLayer(nl.context)
             nl.layer = server_tls
             return
-        if reason:
+        # A secret's host is decrypted only when the ClientHello names it, in
+        # every mode. With the check off, any other tunnel to it is relayed
+        # unread, as every tunnel is under off, and nothing is logged.
+        if reason and self.name_check != "off":
             log(NAME_CHECK, level="warning", connect_host=names.printable(t.host),
                 connect_port=t.port, tls_name=names.printable(name), reason=reason,
                 enforced=self.name_check == "enforce")

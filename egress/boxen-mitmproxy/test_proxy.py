@@ -474,6 +474,21 @@ class ProxyTest(unittest.TestCase):
         t.close()
         self.assertNotIn("ghp_real-value", text(p.log_path))
 
+    def test_secrets_work_with_the_name_check_off(self):
+        # egress mode off turns the name check off; a secret's host is still
+        # decrypted and its placeholder swapped, and a tunnel to it whose
+        # ClientHello names another host is relayed unread, unlogged.
+        p = self.secret_proxy(action="open", name_check="off")
+        t = self.decrypted(p)
+        status, body = self.ask(t, b"Authorization: Bearer " + PH.encode() + b"\r\n")
+        self.assertEqual(json.loads(body)["authorization"], "Bearer ghp_real-value")
+        t.close()
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "other.example")
+        self.assertEqual(request(t), {"body_bytes": 0})
+        t.close()
+        self.assertEqual(p.records("BOXEN-TLS-NAME-CHECK"), [])
+
     def test_other_hosts_stay_opaque(self):
         p = self.secret_proxy(secrets=[("GH_TOKEN", PH, "v", ["other.example"])])
         status, s = p.connect("localhost", self.echo.port)
