@@ -1,0 +1,88 @@
+tests/egress_ctl_state_test.sh
+  s_aa6e0db9778869::t_d5c4e79358447b 6
+tests/egress_units_test.sh
+  s_aa6e0db9778869::t_ad055e861b3acd 32-41
+  s_aa6e0db9778869::t_abdd72dce19743 102-103,105-109,117-122
+egress/boxen-mitmproxy/addon.py
+  s_aa6e0db9778869::t_1e666d7b54c6e7 177-180
+  s_aa6e0db9778869::t_4acf1756a087e9 1-176,181-252
+tests/egress_test.sh
+  s_aa6e0db9778869::t_a7c20e52316111 183-184,191-192,210-214,216,298,306
+egress/boxen-egress-ctl
+  s_aa6e0db9778869::t_1b44f95d8f7f5a 4-5,9-13,131
+  s_aa6e0db9778869::t_147a6084402ed7 175-176,178
+  s_aa6e0db9778869::t_fc446fa1c1cf16 186
+  s_aa6e0db9778869::t_708ce5027532f5 174,177,179-182,184-185,187-188,206-216
+  s_aa6e0db9778869::t_5c061250540d7e 49-55,224,334,374,411,561,632
+tests/host/egress_ctl_test.sh
+  s_aa6e0db9778869::t_599a225e8d2de3 3-7,9,12-13,15,49-50,54-56,79
+tests/egress_proxy_test.sh
+  s_aa6e0db9778869::t_ae7457207118d6 1-50
+boxen.net
+  s_aa6e0db9778869::t_d5c4e79358447b 283
+tests/egress_cli_test.sh
+  s_aa6e0db9778869::t_a7c20e52316111 495,502
+boxen.egress
+  s_aa6e0db9778869::t_4b880c3e4cc59b 2-3,166,235-238,248,250-251,351,353,355,362-368,370-383,385,387-388,402
+  s_aa6e0db9778869::t_b5be3fd46cc9db 393-394
+egress/mitmproxy-requirements.txt
+  s_aa6e0db9778869::t_43edd28838e019 1-105
+egress/boxen-mitmproxy/names.py
+  s_aa6e0db9778869::t_e433034fa0f6b8 1-122
+  s_aa6e0db9778869::t_8b45c9a5f7ea53 123-128
+egress/boxen-mitmproxy/test_names.py
+  s_aa6e0db9778869::t_215ec0e561e3e3 1-141
+egress/boxen-proxy-run
+  s_aa6e0db9778869::t_a04f3ae8eb93ce 3-11
+  s_aa6e0db9778869::t_79a89a307a12d5 31
+  s_aa6e0db9778869::t_819f4a2da1413e 47
+  s_aa6e0db9778869::t_f4312ebed8bef8 48-53,59-61
+egress/boxen-mitmproxy/main.py
+  s_aa6e0db9778869::t_e82856785e98b3 39
+  s_aa6e0db9778869::t_9d2d85b395f71b 137-141,145-146,148-149,151
+  s_aa6e0db9778869::t_10464f4ebccfeb 202-204
+  s_aa6e0db9778869::t_1e368b7fc96102 1-38,40-136,142-144,147,150,152-197,201,205-208
+  s_aa6e0db9778869::t_ee4d9f54b6db31 198-200
+egress/boxen-mitmproxy/test_uploads.py
+  s_aa6e0db9778869::t_b7dc72def1b301 1-173
+README.md
+  s_aa6e0db9778869::t_d5c4e79358447b 9,807
+  s_aa6e0db9778869::t_48140d70185043 888-889
+egress/boxen-mitmproxy/uploads.py
+  s_aa6e0db9778869::t_1a12189c3b1e65 1-207
+egress/boxen-mitmproxy/test_policy.py
+  s_aa6e0db9778869::t_4c75b05f9270b8 1-103
+egress/boxen-mitmproxy/test_proxy.py
+  s_aa6e0db9778869::t_3f278b3508bab5 30-34,145,252,278,281,300,309,320,342
+  s_aa6e0db9778869::t_67394c1414c975 72,74
+  s_aa6e0db9778869::t_1a9bd86b6435f7 53-54
+  s_aa6e0db9778869::t_43c9914c5fd2ba 1-19,23-29,35-52,55-71,73,75-123,126,130-144,146-179,191,193-251,253-277,279-280,282-299,301-308,310-319,321-341,343-427
+  s_aa6e0db9778869::t_47732def7063c3 20-22
+  s_aa6e0db9778869::t_ef295f6923bd41 124-125,127-129
+  s_aa6e0db9778869::t_29baa160714d7a 180-190,192
+egress/install-mitmproxy.sh
+  s_aa6e0db9778869::t_29f644ee7aa536 1-26,29-30,34-72
+  s_aa6e0db9778869::t_fc5f715f50c12b 27-28
+  s_aa6e0db9778869::t_3f3be5e1847b7c 31-33
+egress/boxen-mitmproxy/policy.py
+  s_aa6e0db9778869::t_3e4caf6d619e74 1-191
+tests/lib/fake_systemd
+  s_aa6e0db9778869::t_847e88803f99a9 7
+  s_aa6e0db9778869::t_2092af57d494f1 52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5b04db2f21ec848d1adbce6f2716d4e9c61ca556",
+  "prompts": {},
+  "sessions": {
+    "s_aa6e0db9778869": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eb2f3440-a247-41e8-a60d-0f388ab06ba1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
