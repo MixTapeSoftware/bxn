@@ -29,6 +29,8 @@ error(){ echo -e "${RED}[ERROR]${NC} $1" >&2; exit 1; }
 source "$SCRIPT_DIR/boxen.net"
 # shellcheck source=boxen.egress
 source "$SCRIPT_DIR/boxen.egress"
+# shellcheck source=boxen.prompt
+source "$SCRIPT_DIR/boxen.prompt"
 
 usage() {
   cat <<'EOF'
@@ -63,12 +65,21 @@ Usage: bxn egress <command> [args...]
   upload-cap <container> on|off        on: under enforce, cut an upload that
                                        goes past its limit. off (the default):
                                        only warn
+  secret set <container> <NAME> <host>...
+                                       Give it a credential it never sees: $NAME
+                                       holds a placeholder, and its proxy puts
+                                       the value, read from stdin, into
+                                       requests to these hosts only
+  secret ls <container>                Its secrets: names and hosts, no values
+  secret rm <container> <NAME>         Take one away; open connections through
+                                       its proxy end
 
 Hosts are hostnames for ports 80 and 443: lowercase, punycode, a wildcard only
 as a leading "*.". Allowing a host keeps open connections; anything that
 narrows access ends the container's open connections through its proxy, and
 turning the allowlist on for an open container restarts it. Upload limits
 are an alarm for bulk uploads, not a guard against leaks (NETWORKING.md).
+A secret's hosts are the only ones its proxy decrypts (NETWORKING.md).
   --yes     answer yes to --all and baseline prompts
   --force   allow even when six older proxies are still draining (ends the
             oldest one's connections)
@@ -498,6 +509,9 @@ status_line() {
     n="$(awk -F'\t' '$4 == "large-upload" || $4 == "upload-cut" { h[$2] = 1; if ($4 == "upload-cut") k[$2] = 1 }
                     END { for (x in h) n++; for (x in k) m++; if (n) print n " host(s)" (m ? ", " m " cut" : "") }' <<< "$rows")"
     [[ -z "$n" ]] || w+="WARNING: large uploads to $n in the last hour: bxn egress log $c; "
+    n="$(awk -F'\t' '$4 == "secret-refused"' <<< "$rows" | wc -l | tr -d ' ')"
+    [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) &&
+      w+="WARNING: $n request(s) sent a secret's placeholder where it mustn't go in the last hour: bxn egress log $c; "
     notes="$w$notes"
     [[ "$logged" == 1 ]] || notes+="could not read its log: bxn egress log $c; "
     st="$(egress_ctl "$egress" status "$c" </dev/null 2>/dev/null)" || st=""
@@ -562,8 +576,20 @@ cmd_log() {
   rows="$(egress_ctl "$egress" log "$c" "$since" </dev/null)" || error "Could not read $c's log in $egress"
   # Connections used for a different name than the one they were allowed
   # for, and large uploads, come first, above everything else.
-  if awk -F'\t' '$4 == "name-mismatch" || $4 == "large-upload" || $4 == "upload-cut" { found = 1 } END { exit !found }' <<< "$rows"; then
+  if awk -F'\t' '$4 == "name-mismatch" || $4 == "large-upload" || $4 == "upload-cut" || $4 == "secret-refused" { found = 1 } END { exit !found }' <<< "$rows"; then
     echo "WARNINGS"
+    echo ""
+  fi
+  if awk -F'\t' '$4 == "secret-refused" { found = 1 } END { exit !found }' <<< "$rows"; then
+    echo "  A request carried a secret's placeholder to a host the secret isn't for,"
+    echo "  or in a URL, and its proxy refused it. Something in $c may be trying to"
+    echo "  use the credential somewhere else. Look into what runs there."
+    echo ""
+    awk -F'\t' '$4 == "secret-refused" { k = $2 "\t" $3 "\t" $5; n[k]++; last[k] = $1 }
+      END { for (k in n) { split(k, f, "\t"); print n[k] "\t" k "\t" last[k] } }' <<< "$rows" |
+      sort -t$'\t' -k1,1nr |
+      awk -F'\t' 'BEGIN { printf "  %-40s %-6s %6s  %-20s  %s\n", "HOST", "PORT", "HITS", "LAST", "WHAT HAPPENED" }
+        { printf "  %-40s %-6s %6s  %-20s  %s\n", $2, $3, $1, $5, $4 }'
     echo ""
   fi
   if awk -F'\t' '$4 == "name-mismatch" { found = 1 } END { exit !found }' <<< "$rows"; then
@@ -604,7 +630,7 @@ cmd_log() {
   fi
   # One row per host, port and decision: hits and the last attempt. Blocked
   # first, so what to allow is at the top.
-  awk -F'\t' '$4 != "name-mismatch" && $4 != "large-upload" && $4 != "upload-cut" && NF { k = $2 "\t" $3 "\t" $4; n[k]++; last[k] = $1 }
+  awk -F'\t' '$4 != "name-mismatch" && $4 != "large-upload" && $4 != "upload-cut" && $4 != "secret-refused" && NF { k = $2 "\t" $3 "\t" $4; n[k]++; last[k] = $1 }
     END { for (k in n) { split(k, f, "\t"); r = (f[3] == "blocked") ? 0 : (f[3] == "would-block") ? 1 : 2
                          print r "\t" k "\t" n[k] "\t" last[k] } }' <<< "$rows" |
     sort -t$'\t' -k1,1n -k5,5nr |
@@ -728,6 +754,82 @@ cmd_upload_cap() {
   cap_line "$c"
 }
 
+# A credential for a container's proxy to add, never the container itself.
+cmd_secret() {
+  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed
+  shift 3 2>/dev/null || shift $#
+  case "$sub" in
+    set) [[ -n "$name" && $# -ge 1 ]] || usage 1 ;;
+    rm) [[ -n "$name" && $# -eq 0 ]] || usage 1 ;;
+    ls) [[ -n "$c" && -z "$name" ]] || usage 1 ;;
+    *) usage 1 ;;
+  esac
+  need_allowlist "$c"
+  egress="$(incus config get "$c" user.boxen.egress.container 2>/dev/null)"
+  if [[ "$sub" == ls ]]; then
+    entries="$(egress_secret_entries "$c")" || error "Could not read $c's secrets"
+    if [[ -z "$entries" ]]; then echo "$c has no secrets. Add one: bxn egress secret set $c <NAME> <host>... (reads the value from stdin)"; return 0; fi
+    printf '%-24s %s\n' NAME HOSTS
+    for e in $entries; do
+      h="${e##*:}"
+      printf '%-24s %s\n' "${e%%:*}" "${h//+/ }"
+    done
+    return 0
+  fi
+  [[ "$name" =~ $EGRESS_SECRET_NAME_RE ]] ||
+    error "Not a secret name bxn accepts: $name (an environment variable's: capital letters, digits and _)"
+  egress_supports_secrets "$egress" ||
+    error "$egress runs an older proxy build, without secrets. Update it first: bxn egress refresh --all"
+  if [[ "$sub" == set ]]; then
+    for h in "$@"; do
+      [[ "$h" != \** ]] || error "A secret's host is one name, not a wildcard: $h"
+      h="$(egress_host "$h")" || error "Not a hostname bxn accepts: $h"
+      hosts+="${hosts:++}$h"
+    done
+    egress_running "$c" || error "$c isn't running. Start it first: incus start $c"
+    # Before the lock: a prompt mustn't hold up other bxn commands.
+    read_secret v "Value for $name (not shown): "
+    [[ -n "$v" ]] || error "No value given for $name"
+  fi
+  # The record is read under the lock, so two changes at once can't both
+  # start from the same list and lose one.
+  boxen_lock
+  entries="$(egress_secret_entries "$c")" || { boxen_unlock; error "Could not read $c's secrets; nothing changed"; }
+  keep=""
+  for e in $entries; do
+    if [[ "${e%%:*}" == "$name" ]]; then ph="${e#*:}"; ph="${ph%%:*}"; else keep+="$e,"; fi
+  done
+  if [[ "$sub" == rm ]]; then
+    incus config set "$c" "user.boxen.egress.secrets=${keep%,}" >/dev/null || { boxen_unlock; error "Could not save $c's secrets"; }
+    if ! converge_one "$c"; then
+      boxen_unlock
+      error "$name is out of $c's record, but its proxy may still use it. Retry: bxn egress secret rm $c $name"
+    fi
+    egress_ctl "$egress" secret-rm "$c" "$name" </dev/null ||
+      { boxen_unlock; error "Could not delete $name's value in $egress. Retry: bxn egress secret rm $c $name"; }
+    boxen_unlock
+    log "$c: $name removed"
+    return 0
+  fi
+  # A placeholder the container already holds stays, so its running tools
+  # keep working; only the revision says the value changed.
+  [[ -n "$ph" ]] || ph="bxn-secret-$(egress_random_hex 20)"
+  rev="$(egress_random_hex 8)"
+  printf '%s' "$v" | egress_ctl "$egress" secret-set "$c" "$name" ||
+    { boxen_unlock; error "Could not store $name's value in $egress"; }
+  v=""
+  incus config set "$c" "user.boxen.egress.secrets=$keep$name:$ph:$rev:$hosts" >/dev/null ||
+    { boxen_unlock; error "Could not save $c's secrets"; }
+  converge_one "$c" || { boxen_unlock; return 1; }
+  boxen_unlock
+  allowed="$(egress_hosts "$c")" || allowed=""
+  for h in ${hosts//+/ }; do
+    printf '%s\n' "$allowed" | grep -qxF -- "$h" ||
+      warn "$h isn't on $c's allowlist, so under enforce its requests are still refused: bxn egress allow $c $h"
+  done
+  log "$c: \$$name holds a placeholder; its proxy sends the value to ${hosts//+/, } only. New shells see it; restart tools that read it already."
+}
+
 cmd_refresh() {
   local target="${1:-}" cs c egress failed="" updated="" abandoned
   egress_ensure_approved
@@ -801,5 +903,6 @@ case "$cmd" in
   refresh) cmd_refresh "$@" ;;
   upload-limit) cmd_upload_limit "$@" ;;
   upload-cap) cmd_upload_cap "$@" ;;
+  secret) cmd_secret "$@" ;;
   *) usage 1 ;;
 esac

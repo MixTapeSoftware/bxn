@@ -12,6 +12,11 @@
 #                       decrypted. When the client leaves, the tunnel's
 #                       CANONICAL-PROXY-CN-CLOSE record says what it sent.
 #   plain HTTP          The same decision on the request's host, per request.
+#   a secret's host     The one case that is decrypted (placeholders.py): a
+#                       tunnel to a host a secret is bound to, once its
+#                       ClientHello names that host. Each request must name
+#                       the same host, gets its placeholders swapped for their
+#                       values, and is counted for the upload watch.
 #
 # Log records are JSON lines on stderr, with the fields smokescreen's had, so
 # boxen-egress-ctl's check, log and uploads read them unchanged. They hold
@@ -26,16 +31,19 @@ import time
 
 from mitmproxy import http
 from mitmproxy.proxy import commands, events, layer
+from mitmproxy.proxy.layers import ClientTLSLayer, ServerTLSLayer
 from mitmproxy.proxy.layers.tcp import TCPLayer, TcpMessageInjected
 from mitmproxy.proxy.utils import expect
 
 import names
+import placeholders
 import policy as policy_mod
 import uploads
 
 DECISION = "CANONICAL-PROXY-DECISION"
 CLOSE = "CANONICAL-PROXY-CN-CLOSE"
 NAME_CHECK = "BOXEN-TLS-NAME-CHECK"
+SECRET_REFUSED = "BOXEN-SECRET-REFUSED"
 # How long a lookup may take before the connection fails.
 RESOLVE_TIMEOUT = 10.0
 
@@ -51,7 +59,8 @@ def log(msg: str, level: str = "info", **fields) -> None:
 class Tunnel:
     """One CONNECT tunnel: where it was allowed to go and what it sent."""
 
-    __slots__ = ("host", "port", "requested", "bytes_out", "decided", "closed", "hello", "held", "seen", "writes")
+    __slots__ = ("host", "port", "requested", "bytes_out", "decided", "closed", "decrypted",
+                 "hello", "held", "seen", "writes")
 
     def __init__(self, host: str, port: int, requested: str) -> None:
         self.host = host  # normalized, as the allowlist and the watch see it
@@ -60,6 +69,7 @@ class Tunnel:
         self.bytes_out = 0
         self.decided = False  # its first layer has been chosen
         self.closed = False
+        self.decrypted = False  # a secret's host, so its requests are seen
         # Until then, what the client has sent, read as it arrives.
         self.hello = names.Hello()
         self.held = bytearray()
@@ -104,8 +114,10 @@ class CountedTunnel(TCPLayer):
 
 class Boxen:
     def __init__(self, pol: policy_mod.Policy, name_check: str,
-                 watch: "uploads.UploadWatch | None", resolver) -> None:
+                 watch: "uploads.UploadWatch | None", resolver,
+                 swapper: "placeholders.Swapper | None" = None) -> None:
         self.policy = pol
+        self.swapper = swapper
         self.name_check = name_check  # enforce, report or off
         self.watch = watch
         self.resolver = resolver
@@ -194,11 +206,79 @@ class Boxen:
         self.client_tunnel[flow.client_conn.id] = flow.server_conn.id
 
     async def requestheaders(self, flow: http.HTTPFlow) -> None:
-        # Plain HTTP through the proxy. A tunnel is never decrypted, so every
-        # request seen here is one.
         if flow.request.method == "CONNECT" or flow.response is not None:
             return
+        if flow.client_conn.tls_established:
+            self._in_tunnel(flow)
+            return
+        # Plain HTTP through the proxy.
         await self._decide(flow, flow.request.host, flow.request.port, "http")
+
+    def _refuse(self, flow: http.HTTPFlow, status: int, text: str) -> None:
+        flow.response = http.Response.make(status, (text + "\n").encode(), {"Content-Type": "text/plain"})
+
+    def _in_tunnel(self, flow: http.HTTPFlow) -> None:
+        """A request inside a tunnel decrypted for a secret's host."""
+        sid = self.client_tunnel.get(flow.client_conn.id)
+        t = self.tunnels.get(sid) if sid else None
+        if t is None or not t.decrypted or self.swapper is None:
+            self._refuse(flow, 403, "This tunnel isn't one bxn decrypts.")
+            return
+        # The request must name the tunnel's host: decrypted, the proxy can
+        # check what a name check on the handshake alone couldn't. Refused in
+        # every mode, report and off included: a tunnel is decrypted only to
+        # carry a secret, and a shared front end could route a request naming
+        # another host to someone else's site, with the secret in it.
+        named = flow.request.host_header or ""
+        h, sep, p = named.rpartition(":")
+        if not sep or not p.isdigit() or "]" in p:
+            h, p = named, ""
+        if not names.same_host(h, t.host) or (p and int(p) != t.port):
+            log(NAME_CHECK, level="warning", connect_host=names.printable(t.host), connect_port=t.port,
+                tls_name=names.printable(h), reason="host_mismatch", enforced=True)
+            self._refuse(flow, 403, f"This tunnel is for {t.host}; the request named another host.")
+            return
+        req = flow.request
+        try:
+            fields, used = self.swapper.apply(t.host, req.path.encode("utf-8", "surrogateescape"),
+                                              list(req.headers.fields))
+        except placeholders.Refused as e:
+            log(SECRET_REFUSED, level="warning", connect_host=names.printable(t.host), connect_port=t.port,
+                secret=names.printable(e.name), reason=e.why)
+            self._refuse(flow, 403, f"bxn refused a placeholder for {e.name}: {e.why}.")
+            return
+        if used:
+            req.headers.fields = tuple(fields)
+        self._count(flow, t)
+
+    def _count(self, flow: http.HTTPFlow, t: Tunnel) -> None:
+        """The upload watch for a decrypted request: its headers and its
+        declared body before it goes, so the cap can refuse it; a body of no
+        declared length as it streams, which can't be cut partway, so the
+        cap refuses the next request instead."""
+        req = flow.request
+        n = len(req.method) + len(req.path) + 12 + sum(len(k) + len(v) + 4 for k, v in req.headers.fields)
+        length = req.headers.get("content-length", "")
+        if length.isdigit():
+            n += int(length)
+        if self.watch is not None:
+            try:
+                self.watch.add(t.host, t.port, n)
+            except uploads.UploadCut:
+                self._refuse(flow, 413, "Cut by the bxn upload cap: this host has been sent its limit for the hour.")
+                return
+        t.bytes_out += n
+        # Chunked, or an HTTP/2 stream, which declares neither: counted as it
+        # streams. A request with no body streams nothing.
+        if not length.isdigit():
+            watch = self.watch
+
+            def counted(chunk: bytes) -> bytes:
+                t.bytes_out += len(chunk)
+                if watch is not None:
+                    watch.add(t.host, t.port, len(chunk), may_cut=False)
+                return chunk
+            req.stream = counted
 
     async def server_connect(self, data) -> None:
         """Every connection out, whatever led to it, goes to an address the
@@ -228,7 +308,8 @@ class Boxen:
         t = self.tunnels.get(nl.context.server.id)
         if t is None or t.decided:
             return
-        if self.name_check == "off":
+        bound = self.swapper is not None and t.host in self.swapper.hosts
+        if self.name_check == "off" and not bound:
             t.decided = True
             nl.layer = CountedTunnel(nl.context, t, self.watch)
             return
@@ -247,7 +328,19 @@ class Boxen:
             return
         t.held = bytearray()
         t.decided = True
-        if reason:
+        if not reason and bound:
+            # A secret's host: mitmproxy's own TLS layers, as it would choose
+            # them, so its requests can be checked and their placeholders
+            # swapped. Every other host stays a tunnel it can't read.
+            t.decrypted = True
+            server_tls = ServerTLSLayer(nl.context)
+            server_tls.child_layer = ClientTLSLayer(nl.context)
+            nl.layer = server_tls
+            return
+        # A secret's host is decrypted only when the ClientHello names it, in
+        # every mode. With the check off, any other tunnel to it is relayed
+        # unread, as every tunnel is under off, and nothing is logged.
+        if reason and self.name_check != "off":
             log(NAME_CHECK, level="warning", connect_host=names.printable(t.host),
                 connect_port=t.port, tls_name=names.printable(name), reason=reason,
                 enforced=self.name_check == "enforce")
