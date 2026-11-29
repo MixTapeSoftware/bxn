@@ -358,10 +358,24 @@ gen a enforce 3333cccc h1.example.com wide.example.com "secret ONE $PH 012345678
 ctl widen a 3
 assert_eq "a value stored but never recorded goes at the next change" "no" "$([[ -e "$S/credstore/boxen.a.secret.THREE" ]] && echo yes || echo no)"
 assert_eq "the authority stays" "yes" "$([[ -s "$S/credstore/boxen.a.ca" ]] && echo yes || echo no)"
+# A record that can't be read stops the prune rather than deleting what
+# the current generation binds.
+printf 'two' | ctl secret-set a TWO
+gen a enforce 5555eeee h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret TWO $PH 0123456789abcdef h1.example.com" >/dev/null
+ctl widen a 4
+mv "$S/etc/agents/a/gens/4/secrets" "$S/etc/agents/a/gens/4/secrets.real"
+mkdir "$S/etc/agents/a/gens/4/secrets"
+gen a enforce 6666ffff h1.example.com wide.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret TWO $PH 0123456789abcdef h1.example.com" >/dev/null
+rmdir "$S/etc/agents/a/gens/4/secrets"; mv "$S/etc/agents/a/gens/4/secrets.real" "$S/etc/agents/a/gens/4/secrets"
+mv "$S/etc/agents/a/gens/5/secrets" "$S/etc/agents/a/gens/5/secrets.real"
+mkdir "$S/etc/agents/a/gens/5/secrets"
+ctl widen a 5
+assert_eq "a bound value survives a record it can't read" "two" "$(cat "$S/credstore/boxen.a.secret.TWO" 2>/dev/null)"
+rmdir "$S/etc/agents/a/gens/5/secrets"; mv "$S/etc/agents/a/gens/5/secrets.real" "$S/etc/agents/a/gens/5/secrets"
 # A change that doesn't go through takes nothing out.
 printf 'four' | ctl secret-set a FOUR
-gen a enforce 4444dddd h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret FOUR $PH 0123456789abcdef h1.example.com" >/dev/null
-FAKE_SYSTEMD_START_FAIL='boxen-gen_a@4.service' run tighten a 4
+gen a enforce 7777aaaa h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret FOUR $PH 0123456789abcdef h1.example.com" >/dev/null
+FAKE_SYSTEMD_START_FAIL='boxen-gen_a@6.service' run tighten a 6
 assert_eq "a failed tighten" "1" "$RC"
 assert_eq "leaves ONE's value" "one" "$(cat "$S/credstore/boxen.a.secret.ONE" 2>/dev/null)"
 

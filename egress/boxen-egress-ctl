@@ -412,14 +412,19 @@ CertStore.create_store(Path(sys.argv[1]), "mitmproxy", 2048, organization="bxn",
 # draining took their values when they started; boot starts only the current
 # one. So the store holds nothing that nothing will use.
 prune_secrets() {
-  local agent="$1" cur f name
+  local agent="$1" cur f name bound="" b
   cur="$(current "$agent")"
   [[ "$cur" == none ]] && return 0
+  b="$(gen_dir "$agent" "$cur")/secrets"
+  # No file: the generation binds nothing. One that can't be read stops the
+  # prune, so an error never reads as "binds nothing" and deletes them all.
+  if [[ -e "$b" ]]; then
+    bound="$(awk '{ print $1 }' < "$b")" || return 0
+  fi
   for f in "$CREDSTORE"/boxen."$agent".secret.*; do
     [[ -e "$f" ]] || continue
     name="${f##*.secret.}"
-    awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$(gen_dir "$agent" "$cur")/secrets" 2>/dev/null ||
-      rm -f "$f"
+    printf '%s\n' "$bound" | grep -qxF -- "$name" || rm -f "$f"
   done
 }
 

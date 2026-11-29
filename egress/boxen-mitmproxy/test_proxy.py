@@ -224,6 +224,20 @@ class Proxy:
         return 200, s
 
 
+def read_ack(ack):
+    """Takes a generation's ready ack whole before closing, so the proxy's
+    send can't fail on a closed socket and make it exit."""
+    c, _ = ack.accept()
+    with c:
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = c.recv(200)
+            if not chunk:
+                break
+            data += chunk
+    return data.decode()
+
+
 def tls(sock, name, ca=None):
     ctx = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
     return ctx.wrap_socket(sock, server_hostname=name)
@@ -607,7 +621,7 @@ class ProxyTest(unittest.TestCase):
         ack.settimeout(30)
         self.addCleanup(ack.close)
         g = self.proxy(inherit=(lst, ack_path))
-        ack.accept()[0].close()
+        read_ack(ack)
         status, s = g.connect("localhost", self.echo.port)
         held = tls(s, "localhost", self.echo.ca)
         g.p.send_signal(signal.SIGTERM)
@@ -634,7 +648,7 @@ class ProxyTest(unittest.TestCase):
         ack.settimeout(30)
         self.addCleanup(ack.close)
         g = self.proxy(inherit=(lst, ack_path), exit_timeout="2s")
-        ack.accept()[0].close()
+        read_ack(ack)
         status, s = g.connect("localhost", self.echo.port)
         self.addCleanup(s.close)
         g.p.send_signal(signal.SIGTERM)

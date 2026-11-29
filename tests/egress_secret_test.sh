@@ -159,6 +159,8 @@ echo "a failure partway through writing the container's side"
 # a later rm never unsets it.
 FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run_in "v" secret set box HALF_TOKEN github.com
 assert_eq "the write fails" "1" "$RC"
+assert_eq "the placeholder went into the Incus environment before it failed" "yes" "$([[ "$(cfg box environment.HALF_TOKEN)" =~ ^bxn-secret- ]] && echo yes || echo no)"
+assert_contains "and is recorded as bxn's" "HALF_TOKEN" "$(cfg box user.boxen.egress.secret-env)"
 run secret rm box HALF_TOKEN
 assert_eq "a later rm still takes its placeholder out" "" "$(cfg box environment.HALF_TOKEN)"
 
