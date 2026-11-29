@@ -314,7 +314,7 @@ egress_write_secret_env() {
   # Names set before that aren't any more. A trust variable is unset only
   # while it still has the value bxn gave it.
   for n in ${had//,/ }; do
-    printf '%s' "$names" | grep -qxF -- "$n" && continue
+    [[ $'\n'"$names" == *$'\n'"$n"$'\n'* ]] && continue
     want="$(egress_trust_value "$n")"
     if [[ -n "$want" ]]; then
       cur="$(incus config get "$agent" "environment.$n" 2>/dev/null)" || cur=""

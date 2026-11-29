@@ -424,7 +424,10 @@ prune_secrets() {
   for f in "$CREDSTORE"/boxen."$agent".secret.*; do
     [[ -e "$f" ]] || continue
     name="${f##*.secret.}"
-    printf '%s\n' "$bound" | grep -qxF -- "$name" || rm -f "$f"
+    # Matched in the shell, not through a pipe: grep -q can end before the
+    # writer has, and under pipefail that would read as no match. Names are
+    # capitals, digits and _, so nothing in one is a pattern.
+    [[ $'\n'"$bound"$'\n' == *$'\n'"$name"$'\n'* ]] || rm -f "$f"
   done
 }
 
