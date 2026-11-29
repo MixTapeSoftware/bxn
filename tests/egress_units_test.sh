@@ -29,6 +29,16 @@ bash "$SANDBOX/ctl" remove api-v2
 [[ -f "$SANDBOX/units/boxen-agent_api.slice" ]]
 echo 'ok: removal deletes the escaped slice and keeps the other agent'
 
+# setup writes an existing agent's units again, so an update reaches them,
+# and leaves anything add didn't make alone.
+sed -i 's/^MemoryMax=.*/MemoryMax=512M/' "$SANDBOX/units/boxen-agent_api.slice"
+mkdir -p "$SANDBOX/etc/agents/half-added" "$SANDBOX/etc/agents/not an agent"
+bash "$SANDBOX/ctl" setup 1.1.1.1 10.0.0.0/8
+grep -qxF 'MemoryMax=1G' "$SANDBOX/units/boxen-agent_api.slice"
+[[ ! -e "$SANDBOX/units/boxen-agent_half\\x2dadded.slice" && ! -e "$SANDBOX/units/boxen-agent_half-added.slice" ]]
+rmdir "$SANDBOX/etc/agents/half-added" "$SANDBOX/etc/agents/not an agent"
+echo 'ok: setup rewrites existing agents units, and skips a half-added agent and a stray directory'
+
 # A generation's upload limits and cap, from the lines gen reads after the hosts.
 bash "$SANDBOX/ctl" setup 1.1.1.1 10.0.0.0/8 >/dev/null
 gen="$(printf '%s\n' a.example 'upload-cap on' 'upload-limit default 262144000' 'upload-limit *.example.com off' |
@@ -89,10 +99,14 @@ echo 'ok: log shows the upload watch lines as large-upload and upload-cut, sanit
 echo 'ok: uploads adds bytes_out per host, largest first, without the probe, look-alikes or records before the agent'
 
 # boxen-proxy-run passes the generation's limits and cap to the proxy.
-sed -e "s|/etc/boxen-egress|$SANDBOX/etc|" -e "s|/usr/local/libexec/boxen/smokescreen|$SANDBOX/bin/fake-smokescreen|" \
+# A stand-in build, at the link the real one is found through.
+sed -e "s|/etc/boxen-egress|$SANDBOX/etc|" -e "s|/usr/local/libexec/boxen/mitmproxy|$SANDBOX/lib/mitmproxy|" \
   "$REPO_ROOT/egress/boxen-proxy-run" > "$SANDBOX/proxy-run"
-printf '#!/bin/sh\nenv | grep "^BOXEN_" | sort\n' > "$SANDBOX/bin/fake-smokescreen"
-chmod +x "$SANDBOX/bin/fake-smokescreen"
+mkdir -p "$SANDBOX/lib/mitmproxy-test/venv/bin" "$SANDBOX/lib/mitmproxy-test/app"
+printf '#!/bin/sh\necho "args: $*"\nenv | grep "^BOXEN_" | sort\n' > "$SANDBOX/lib/mitmproxy-test/venv/bin/python"
+chmod +x "$SANDBOX/lib/mitmproxy-test/venv/bin/python"
+touch "$SANDBOX/lib/mitmproxy-test/app/main.py"
+ln -s mitmproxy-test "$SANDBOX/lib/mitmproxy"
 gen="$(printf '%s\n' a.example 'upload-cap on' 'upload-limit default 5' | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef)"
 env="$(BOXEN_UPLOAD_LIMITS=/stale bash "$SANDBOX/proxy-run" api "$gen")"
 [[ "$env" == *"BOXEN_UPLOAD_CAP=on"* && "$env" == *"BOXEN_UPLOAD_LIMITS=$SANDBOX/etc/agents/api/gens/$gen/upload-limits"* ]]
@@ -100,3 +114,9 @@ gen="$(echo a.example | bash "$SANDBOX/ctl" gen api report 0123456789abcdef)"
 env="$(BOXEN_UPLOAD_LIMITS=/stale bash "$SANDBOX/proxy-run" api "$gen")"
 [[ "$env" == *"BOXEN_UPLOAD_CAP=off"* && "$env" != *"BOXEN_UPLOAD_LIMITS"* ]]
 echo 'ok: proxy-run passes the limits file and the cap, and none when the generation has none'
+[[ "$env" == *"args: -I -B $SANDBOX/lib/mitmproxy-test/app/main.py --config-file "* ]]
+echo 'ok: proxy-run starts the build the link resolves to, isolated from PYTHON* variables'
+rm "$SANDBOX/lib/mitmproxy"
+if out="$(bash "$SANDBOX/proxy-run" api "$gen" 2>&1)"; then echo "FAIL: started with no build"; exit 1; fi
+[[ "$out" == *"no proxy build installed"* ]]
+echo 'ok: proxy-run refuses to start when no build is installed'

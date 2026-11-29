@@ -1,13 +1,16 @@
 #!/bin/bash
 # egress/boxen-egress-ctl
 # Runs as root inside an egress container; bxn calls it from the host
-# through `incus exec`. It runs one smokescreen proxy per agent.
+# through `incus exec`. It runs one proxy per agent: mitmproxy with bxn's
+# addon (egress/boxen-mitmproxy), started by boxen-proxy-run.
 #
 # Each agent's port is a systemd socket that a holder service keeps open and
 # never accepts on. Every generation of the agent's proxy inherits that
-# socket (smokescreen's einhorn support), so while one generation hands over
-# to the next, new connections wait in the socket's queue instead of being
-# refused. A generation's files never change once written.
+# socket (passed as einhorn passes it, the convention smokescreen used before
+# it), so while one generation hands over to the next, new connections wait
+# in the socket's queue instead of being refused. A generation's files never
+# change once written. They keep smokescreen's format (acl.yaml and
+# config.yaml), which the proxy reads.
 #
 #   setup <resolver> <deny-ranges>   install the shared units; ranges are a
 #                                    comma list
@@ -43,6 +46,13 @@ CHECK_PORT=4700
 # Old generations end when their last connection closes, or after this.
 EXIT_TIMEOUT=3h
 PROBE_HOST=boxen-probe.invalid
+# How long, in tenths of a second, a generation or check copy may take to
+# start accepting. A Python proxy starts in well under a second; this leaves
+# room for a slow or busy egress container.
+START_WAIT=150
+# Every generation of one agent, together. A generation takes about 64M, and
+# up to MAX_DRAINING drain beside the current one and a check copy.
+AGENT_MEMORY=1G
 
 die() { echo "boxen-egress-ctl: $*" >&2; exit 1; }
 valid_agent() { [[ "$1" =~ ^[a-zA-Z][a-zA-Z0-9-]{0,62}$ ]] || die "bad agent name: $1"; }
@@ -118,7 +128,7 @@ journal_cursor() { journalctl -n 0 --show-cursor -o cat --no-pager 2>/dev/null |
 # One change at a time: the check copy's port is shared.
 lock() { exec 9>/run/boxen-egress-ctl.lock; flock 9; }
 
-# smokescreen takes a single resolver.
+# The proxy is given one resolver.
 cmd_setup() {
   local resolver="$1" deny="$2" r
   install -d -m 755 "$ETC/agents"
@@ -161,7 +171,21 @@ ExecStart=/usr/local/sbin/boxen-egress-ctl boot
 [Install]
 WantedBy=multi-user.target
 EOF
+  local agent port
+  # Only directories add made: a stray one, or a half-added agent with no
+  # port yet, is left alone rather than failing an update.
+  for agent in $(ls "$ETC/agents" 2>/dev/null || true); do
+    [[ "$agent" =~ ^[a-zA-Z][a-zA-Z0-9-]{0,62}$ ]] || continue
+    port="$(cat "$(agent_dir "$agent")/port" 2>/dev/null || true)"
+    [[ "$port" =~ ^[0-9]+$ ]] || continue
+    write_units "$agent" "$port"
+  done
   systemctl daemon-reload
+  # A slice's new cap, live: a reload alone leaves a running slice as it was.
+  for agent in $(ls "$ETC/agents" 2>/dev/null || true); do
+    [[ "$agent" =~ ^[a-zA-Z][a-zA-Z0-9-]{0,62}$ && -f "$(agent_dir "$agent")/port" ]] || continue
+    systemctl set-property --runtime "$(agent_slice "$agent")" "MemoryMax=$AGENT_MEMORY" >/dev/null 2>&1 || true
+  done
   systemctl enable --now boxen-egress-ack.socket >/dev/null 2>&1
   systemctl enable boxen-egress-boot.service >/dev/null 2>&1
 }
@@ -179,6 +203,17 @@ cmd_add() {
   install -d -m 755 "$d/gens"
   echo "$port" > "$d/port"
   [[ -f "$d/current" ]] || set_current "$agent" none
+  write_units "$agent" "$port"
+  systemctl daemon-reload
+  systemctl enable --now "boxen-proxy_$agent.socket" >/dev/null 2>&1
+  systemctl start "boxen-hold_$agent.service"
+}
+
+# An agent's slice, socket, holder and unit templates. add writes them, and
+# setup writes them again for every agent, so an update to bxn that changes
+# them reaches agents that already exist.
+write_units() {
+  local agent="$1" port="$2" slice
   # Escape dashes so every agent gets a sibling slice with its own cap.
   slice="$(agent_slice "$agent")"
   cat > "$UNITS/$slice" <<EOF
@@ -186,7 +221,7 @@ cmd_add() {
 Description=bxn egress: every proxy generation for $agent
 
 [Slice]
-MemoryMax=512M
+MemoryMax=$AGENT_MEMORY
 TasksMax=1024
 CPUWeight=100
 EOF
@@ -241,9 +276,6 @@ Environment=BOXEN_PROBE_PORT=$CHECK_PORT
 TimeoutStopSec=3
 $common
 EOF
-  systemctl daemon-reload
-  systemctl enable --now "boxen-proxy_$agent.socket" >/dev/null 2>&1
-  systemctl start "boxen-hold_$agent.service"
 }
 
 cmd_gen() {
@@ -299,7 +331,7 @@ cmd_gen() {
   } > "$d/config.yaml"
   echo "$mode" > "$d/mode"
   echo "$policy" > "$d/policy"
-  # The upload watch's limits and cap (egress/boxen-smokescreen/uploads.go).
+  # The upload watch's limits and cap (egress/boxen-mitmproxy/uploads.py).
   if [[ -n "$limits" ]]; then
     printf '%s' "$limits" > "$d/upload-limits"
     echo "$cap" > "$d/upload-cap"
@@ -339,7 +371,7 @@ cmd_check() {
     trap - EXIT
     return 1
   fi
-  for i in $(seq 1 50); do
+  for i in $(seq 1 "$START_WAIT"); do
     (exec 3<>"/dev/tcp/127.0.0.1/$CHECK_PORT") 2>/dev/null && break
     sleep 0.1
   done
@@ -376,7 +408,7 @@ refuse_active() {
 # The generation's ack, matched to its main PID, means it's accepting.
 wait_ack() {
   local u="$1" cur="$2" pid i
-  for i in $(seq 1 50); do
+  for i in $(seq 1 "$START_WAIT"); do
     pid="$(systemctl show -p MainPID --value "$u")"
     if [[ "$pid" != 0 ]] && journalctl -u 'boxen-egress-ack@*' --after-cursor="$cur" -o cat --no-pager 2>/dev/null | grep -q "pid: $pid%0A"; then
       return 0
@@ -526,7 +558,7 @@ cmd_hosts() {
 }
 
 # The decision records, without the probe's, the TLS name check's records
-# (egress/boxen-smokescreen) as decision name-mismatch, and the upload watch's
+# (egress/boxen-mitmproxy/names.py) as decision name-mismatch, and the upload watch's
 # as large-upload (logged, let through) or upload-cut (the cap closed it). An
 # upload watch row says which count went over when it isn't the host's own
 # (a wildcard's, or the overflow), and which limit entry applied when it isn't
@@ -597,7 +629,7 @@ cmd_log() {
       | @tsv'
 }
 
-# Bytes each host was sent, from smokescreen's close record for each CONNECT
+# Bytes each host was sent, from the proxy's close record for each CONNECT
 # tunnel: bytes_out counts what the client wrote to the host. A tunnel still
 # open has no record yet. Sanitised as in cmd_log, and like it, only records
 # since the agent was added, not an earlier agent's of the same name.

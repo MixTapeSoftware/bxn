@@ -180,17 +180,16 @@ rm "$BOXEN_CONFIG_DIR/egress-upload-limits.txt"
 echo "the proxy version"
 v="$(eg 'egress_proxy_version')"
 assert_eq "it's 16 hex digits" "yes" "$([[ "$v" =~ ^[0-9a-f]{16}$ ]] && echo yes || echo no)"
-for f in build-smokescreen.sh boxen-smokescreen/main.go boxen-smokescreen/uploads.go boxen-proxy-run boxen-egress-ctl; do
+for f in install-mitmproxy.sh mitmproxy-requirements.txt boxen-mitmproxy/main.py boxen-mitmproxy/addon.py \
+  boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py boxen-proxy-run boxen-egress-ctl; do
   rm -rf "$SANDBOX/repo2"; mkdir -p "$SANDBOX/repo2"; cp -R "$REPO_ROOT/egress" "$SANDBOX/repo2/egress"
   echo "# changed" >> "$SANDBOX/repo2/egress/$f"
   [[ "$v" != "$(eg "SCRIPT_DIR='$SANDBOX/repo2'; egress_proxy_version")" ]] && { PASS=$((PASS+1)); echo "  ok  a change to $f changes it"; } ||
     { FAIL=$((FAIL+1)); echo "  FAIL a change to $f changes it"; }
 done
 rm -rf "$SANDBOX/repo2"; mkdir -p "$SANDBOX/repo2"; cp -R "$REPO_ROOT/egress" "$SANDBOX/repo2/egress"
-echo "// test" >> "$SANDBOX/repo2/egress/boxen-smokescreen/main_test.go"
-echo "// test" >> "$SANDBOX/repo2/egress/boxen-smokescreen/uploads_test.go"
-echo "// test" >> "$SANDBOX/repo2/egress/boxen-smokescreen/fuzz_test.go"
-assert_eq "the Go tests aren't part of it" "$v" "$(eg "SCRIPT_DIR='$SANDBOX/repo2'; egress_proxy_version")"
+for t in "$SANDBOX"/repo2/egress/boxen-mitmproxy/test_*.py; do echo "# test" >> "$t"; done
+assert_eq "the addon's tests aren't part of it" "$v" "$(eg "SCRIPT_DIR='$SANDBOX/repo2'; egress_proxy_version")"
 
 echo "the egress container"
 fresh
@@ -208,11 +207,13 @@ assert_eq "before the agents" "100" "$(cfg $e boot.autostart.priority)"
 assert_eq "it's set up" "1" "$(cfg $e user.boxen.egress.ready)"
 assert_contains "the ctl is set up with one resolver and the deny ranges" "setup 1.1.1.1 0.0.0.0/8,10.0.0.0/8," "$(ctl_calls $e)"
 stage=/root/boxen-egress-payload
-assert_contains "smokescreen is built in it, from bxn's Go files" "sh $stage/build-smokescreen.sh $stage/main.go $stage/uploads.go" "$(cat "$FAKE_INCUS_STATE/exec.log")"
-assert_eq "bxn's main.go went in" "yes" "$(cmp -s "$REPO_ROOT/egress/boxen-smokescreen/main.go" "$FAKE_INCUS_STATE/instances/$e/root$stage/main.go" && echo yes || echo no)"
-assert_eq "and uploads.go" "yes" "$(cmp -s "$REPO_ROOT/egress/boxen-smokescreen/uploads.go" "$FAKE_INCUS_STATE/instances/$e/root$stage/uploads.go" && echo yes || echo no)"
+assert_contains "Python comes with its packages" "python3 python3-venv" "$(cat "$FAKE_INCUS_STATE/exec.log")"
+assert_contains "mitmproxy is installed in it, with bxn's addon" "sh $stage/install-mitmproxy.sh $stage/mitmproxy-requirements.txt $stage/main.py $stage/addon.py $stage/names.py $stage/policy.py $stage/uploads.py" "$(cat "$FAKE_INCUS_STATE/exec.log")"
+for f in mitmproxy-requirements.txt boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py; do
+  assert_eq "bxn's ${f##*/} went in" "yes" "$(cmp -s "$REPO_ROOT/egress/$f" "$FAKE_INCUS_STATE/instances/$e/root$stage/${f##*/}" && echo yes || echo no)"
+done
 assert_eq "it records that its ctl reads upload limits" "1" "$(cfg $e user.boxen.egress.upload-watch)"
-assert_contains "the scripts go in place after the build" "sh -c set -e; install -d -m 755" "$(grep -A1 "build-smokescreen.sh" "$FAKE_INCUS_STATE/exec.log" | tail -1)"
+assert_contains "the scripts go in place after the install" "sh -c set -e; install -d -m 755" "$(grep -A1 "install-mitmproxy.sh $stage" "$FAKE_INCUS_STATE/exec.log" | tail -1)"
 assert_eq "it records the proxy version" "$(eg 'egress_proxy_version')" "$(cfg $e user.boxen.egress.version)"
 acl="$(cat "$FAKE_INCUS_STATE/acls/$e")"
 assert_contains "out: private ranges rejected, the bridge included" "destination: 0.0.0.0/8,10.0.0.0/8," "$acl"
@@ -294,7 +295,7 @@ assert_eq "applied under the old build" "widened" "$(apply)"
 assert_eq "it's out of date" "yes" "$(eg 'egress_outdated boxen-egress && echo yes || echo no')"
 active="$(cfg box user.boxen.egress.active)"
 current="$(cat "$FAKE_INCUS_STATE/ctl/$e/box/current")"
-FAKE_INCUS_FAIL_EXEC='build-smokescreen' eg 'egress_ensure boxen-egress; echo carried on' > "$SANDBOX/update-failure.out" 2>&1
+FAKE_INCUS_FAIL_EXEC='install-mitmproxy' eg 'egress_ensure boxen-egress; echo carried on' > "$SANDBOX/update-failure.out" 2>&1
 assert_contains "a failed update says how to retry" "Could not update the proxy in boxen-egress; its proxies keep serving as before. Retry: bxn egress refresh --all" "$(cat "$SANDBOX/update-failure.out")"
 assert_contains "and egress_ensure carries on" "carried on" "$(cat "$SANDBOX/update-failure.out")"
 assert_eq "a failed update keeps the old version" "0123456789abcdef" "$(cfg $e user.boxen.egress.version)"
@@ -302,7 +303,7 @@ assert_eq "and the agent's generation" "$current" "$(cat "$FAKE_INCUS_STATE/ctl/
 assert_eq "and nothing new to apply" "unchanged" "$(apply)"
 n="$(ctl_calls $e | grep -c '^setup' || true)"
 eg 'egress_ensure boxen-egress' > "$SANDBOX/update.out" 2>&1
-assert_contains "an update rebuilds smokescreen" "Updating the proxy in boxen-egress" "$(cat "$SANDBOX/update.out")"
+assert_contains "an update reinstalls the proxy" "Updating the proxy in boxen-egress" "$(cat "$SANDBOX/update.out")"
 assert_contains "and names the next step" "bxn egress refresh --all" "$(cat "$SANDBOX/update.out")"
 assert_eq "it sets up the shared units again" "$((n + 1))" "$(ctl_calls $e | grep -c '^setup')"
 assert_eq "it records the new version" "$(eg 'egress_proxy_version')" "$(cfg $e user.boxen.egress.version)"

@@ -1,0 +1,427 @@
+# egress/boxen-mitmproxy/test_proxy.py
+# The proxy end to end: main.py run as boxen-proxy-run runs it, against a TLS
+# echo server on loopback. Covers what boxen-egress-ctl relies on: the
+# decision records its check matches, the TLS name check, the upload watch,
+# plain HTTP, the inherited socket with its ack, and draining on SIGTERM.
+# Run: python -m unittest discover -s egress/boxen-mitmproxy (with mitmproxy).
+
+import json
+import os
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from cryptography.hazmat.primitives import serialization
+
+HERE =os.path.dirname(os.path.abspath(__file__))
+MAIN = os.path.join(HERE, "main.py")
+
+ACL = 'version: v1\nservices: []\ndefault:\n  project: bxn\n  action: {action}\n  allowed_domains:\n    - "localhost"\n'
+CONFIG = ('allow_missing_role: true\nexit_timeout: {exit}\nmax_concurrent_connect_tunnels: 1024\n'
+          '{allow}deny_message_extra: "Blocked by the bxn allowlist for box. On the host: bxn egress log box"\n')
+
+
+def text(path):
+    with open(path) as f:
+        return f.read()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Echo:
+    """A TLS server for localhost that answers each request with what it got."""
+
+    def __init__(self, d):
+        from mitmproxy import certs
+        store = certs.CertStore.from_store(d, "echo-ca", 2048)
+        entry = store.get_cert("localhost", ["localhost"])
+        self.ca = os.path.join(d, "echo-ca-ca-cert.pem")
+        crt, key = os.path.join(d, "echo.crt"), os.path.join(d, "echo.key")
+        with open(crt, "wb") as f:
+            f.write(entry.cert.to_pem())
+        with open(key, "wb") as f:
+            f.write(entry.privatekey.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                   serialization.NoEncryption()))
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ctx.load_cert_chain(crt, key)
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(64)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(c,), daemon=True).start()
+
+    def handle(self, c):
+        t = None
+        try:
+            t = c = self.ctx.wrap_socket(c, server_side=True)
+            while True:
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = t.recv(65536)
+                    if not chunk:
+                        return
+                    head += chunk
+                head, body = head.split(b"\r\n\r\n", 1)
+                n = 0
+                for line in head.split(b"\r\n")[1:]:
+                    k, _, v = line.partition(b":")
+                    if k.strip().lower() == b"content-length":
+                        n = int(v)
+                while len(body) < n:
+                    chunk = t.recv(65536)
+                    if not chunk:
+                        return
+                    body += chunk
+                out = json.dumps({"body_bytes": len(body)}).encode()
+                t.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(out), out))
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            c.close()
+
+
+class Proxy:
+    """One generation, started as boxen-proxy-run starts it."""
+
+    def __init__(self, d, action="enforce", name_check="enforce", limits=None, cap="off",
+                 allow_loopback=True, exit_timeout="3h", inherit=None):
+        self.d = d
+        acl = os.path.join(d, f"acl-{action}.yaml")
+        cfg = os.path.join(d, f"config-{action}.yaml")
+        with open(acl, "w") as f:
+            f.write(ACL.format(action=action))
+        with open(cfg, "w") as f:
+            f.write(CONFIG.format(exit=exit_timeout, allow='allow_ranges:\n  - "127.0.0.0/8"\n' if allow_loopback else ""))
+        env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and not k.startswith(("EINHORN", "BOXEN"))}
+        env["BOXEN_TLS_NAME_CHECK"] = name_check
+        env["BOXEN_UPLOAD_CAP"] = cap
+        if limits:
+            p = os.path.join(d, "upload-limits")
+            with open(p, "w") as f:
+                f.write(limits)
+            env["BOXEN_UPLOAD_LIMITS"] = p
+        args = [sys.executable, "-I", "-B", MAIN, "--config-file", cfg, "--egress-acl-file", acl]
+        fds = ()
+        if inherit:
+            # systemd passes the socket as fd 3; here it keeps its own number,
+            # so nothing in this process is closed to make room.
+            sock, ack = inherit
+            env.update(EINHORN_MASTER_PID="1", EINHORN_FD_COUNT="1", EINHORN_FD_0=str(sock.fileno()),
+                       EINHORN_SOCK_PATH=ack)
+            fds = (sock.fileno(),)
+            self.port = sock.getsockname()[1]
+        else:
+            self.port = free_port()
+            args += ["--listen-ip", "127.0.0.1", "--listen-port", str(self.port)]
+        self.log_path = os.path.join(d, f"proxy-{time.monotonic_ns()}.log")
+        self.log = open(self.log_path, "w")
+        self.p = subprocess.Popen(args, env=env, stdout=self.log, stderr=self.log, pass_fds=fds)
+        if not inherit:
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                try:
+                    socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                    break
+                except OSError:
+                    if self.p.poll() is not None:
+                        raise AssertionError("the proxy exited: " + text(self.log_path))
+                    time.sleep(0.05)
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.send_signal(signal.SIGTERM)
+            try:
+                self.p.wait(10)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+        self.log.close()
+
+    def records(self, msg=None):
+        time.sleep(0.2)
+        out = []
+        with open(self.log_path) as f:
+            for line in f:
+                r = json.loads(line)  # every line is a JSON record
+                if msg is None or r.get("msg") == msg:
+                    out.append(r)
+        return out
+
+    def connect(self, host, port, timeout=10):
+        """A CONNECT tunnel, or the proxy's refusal as (status, body)."""
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=timeout)
+        s.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        status = int(head.split(b" ", 2)[1]) if head else 0
+        if status != 200:
+            head, _, body = head.partition(b"\r\n\r\n")
+            n = 0
+            for line in head.split(b"\r\n")[1:]:
+                k, _, v = line.partition(b":")
+                if k.strip().lower() == b"content-length":
+                    n = int(v)
+            while len(body) < n:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+            s.close()
+            return status, body.decode(errors="replace")
+        return 200, s
+
+
+def tls(sock, name, ca=None):
+    ctx = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
+    return ctx.wrap_socket(sock, server_hostname=name)
+
+
+def request(t, body=b""):
+    t.sendall(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+    data = b""
+    while b"}" not in data:
+        chunk = t.recv(65536)
+        if not chunk:
+            raise ConnectionError("closed")
+        data += chunk
+    return json.loads(data.split(b"\r\n\r\n", 1)[1])
+
+
+class ProxyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.echo = Echo(cls.tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.echo.sock.close()
+        cls.tmp.cleanup()
+
+    def proxy(self, **kw):
+        p = Proxy(self.tmp.name, **kw)
+        self.addCleanup(p.stop)
+        return p
+
+    def test_allowed_tunnel_passes_untouched(self):
+        p = self.proxy()
+        status, s = p.connect("localhost", self.echo.port)
+        self.assertEqual(status, 200)
+        t = tls(s, "localhost", self.echo.ca)  # the echo server's own certificate: nothing decrypted
+        self.assertEqual(request(t, b"hello"), {"body_bytes": 5})
+        t.close()
+        d = p.records("CANONICAL-PROXY-DECISION")[-1]
+        self.assertEqual((d["allow"], d["decision_reason"], d["enforce_would_deny"], d["requested_host"]),
+                         (True, "host matched allowed domain in rule", False, f"localhost:{self.echo.port}"))
+        close = p.records("CANONICAL-PROXY-CN-CLOSE")
+        self.assertEqual(len(close), 1)
+        self.assertGreater(close[0]["bytes_out"], 5)
+
+    def test_probe_decisions(self):
+        # boxen-egress-ctl's check: the probe's record for each mode.
+        for action, allow, would_deny in (("enforce", False, True), ("report", True, True), ("open", True, False)):
+            p = self.proxy(action=action)
+            status, _ = p.connect("boxen-probe.invalid", 443)
+            self.assertNotEqual(status, 200)
+            d = [r for r in p.records("CANONICAL-PROXY-DECISION") if "boxen-probe.invalid" in r["requested_host"]]
+            self.assertEqual(len(d), 1, action)
+            self.assertEqual((d[0]["allow"], d[0]["enforce_would_deny"], d[0]["decision_reason"]),
+                             (allow, would_deny, "default rule policy used"), action)
+            self.assertIn('"allow":%s' % str(allow).lower(), text(p.log_path))
+            p.stop()
+
+    def test_host_off_the_list(self):
+        p = self.proxy()
+        status, body = p.connect("127.0.0.1", self.echo.port)
+        self.assertEqual(status, 407)
+        self.assertIn("default rule policy used", body)
+        self.assertIn("bxn egress log box", body)
+
+    def test_private_address_denied(self):
+        p = self.proxy(action="open", allow_loopback=False)
+        status, body = p.connect("localhost", self.echo.port)
+        self.assertEqual(status, 407)
+        d = p.records("CANONICAL-PROXY-DECISION")[-1]
+        self.assertFalse(d["allow"])
+        self.assertIn("Deny: Private Range", d["decision_reason"])
+
+    def test_name_check(self):
+        for mode, passes in (("enforce", False), ("report", True), ("off", True)):
+            p = self.proxy(name_check=mode)
+            status, s = p.connect("localhost", self.echo.port)
+            self.assertEqual(status, 200)
+            try:
+                t = tls(s, "other.example")
+                self.assertEqual(request(t), {"body_bytes": 0})
+                t.close()
+                ok = True
+            except (OSError, ssl.SSLError, ConnectionError):
+                s.close()
+                ok = False
+            self.assertEqual(ok, passes, mode)
+            recs = p.records("BOXEN-TLS-NAME-CHECK")
+            if mode == "off":
+                self.assertEqual(recs, [])
+            else:
+                self.assertEqual(len(recs), 1, mode)
+                r = recs[0]
+                self.assertEqual((r["connect_host"], r["tls_name"], r["reason"], r["enforced"]),
+                                 ("localhost", "other.example", "mismatch", mode == "enforce"))
+            p.stop()
+
+    def test_not_tls_in_a_tunnel(self):
+        p = self.proxy()
+        status, s = p.connect("localhost", self.echo.port)
+        s.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s.settimeout(5)
+        self.assertEqual(s.recv(100), b"")
+        s.close()
+        self.assertEqual(p.records("BOXEN-TLS-NAME-CHECK")[0]["reason"], "not_tls")
+
+    def test_upload_cap(self):
+        p = self.proxy(limits="default 200000\n", cap="on")
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "localhost", self.echo.ca)
+        with self.assertRaises((OSError, ssl.SSLError, ConnectionError)):
+            request(t, b"x" * 1_000_000)
+        t.close()
+        r = p.records("BOXEN-UPLOAD-LIMIT")
+        self.assertEqual(len(r), 1)
+        self.assertEqual((r[0]["connect_host"], r[0]["limit_bytes"], r[0]["cut"]), ("localhost", 200000, True))
+        self.assertLessEqual(p.records("CANONICAL-PROXY-CN-CLOSE")[-1]["bytes_out"], 200000)
+
+    def test_upload_warning_only_in_report(self):
+        p = self.proxy(action="report", name_check="report", limits="default 200000\n", cap="on")
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "localhost", self.echo.ca)
+        self.assertEqual(request(t, b"x" * 300_000), {"body_bytes": 300_000})
+        t.close()
+        self.assertEqual(p.records("BOXEN-UPLOAD-LIMIT")[0]["cut"], False)
+
+    def test_plain_http(self):
+        p = self.proxy()
+        s = socket.create_connection(("127.0.0.1", p.port), timeout=10)
+        s.sendall(b"GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n")
+        self.assertIn(b" 407 ", s.recv(4096))
+        s.close()
+        d = p.records("CANONICAL-PROXY-DECISION")[-1]
+        self.assertEqual((d["allow"], d["proxy_type"]), (False, "http"))
+
+    def test_records_never_hold_traffic(self):
+        p = self.proxy(name_check="report")
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "localhost", self.echo.ca)
+        request(t, b"secret-body-bytes")
+        t.close()
+        s2 = socket.create_connection(("127.0.0.1", p.port), timeout=10)
+        s2.sendall(b"GET http://127.0.0.1:9/secret-path?q=secret-query HTTP/1.1\r\nHost: 127.0.0.1:9\r\nX-Token: secret-header\r\n\r\n")
+        s2.recv(4096)
+        s2.close()
+        log = text(p.log_path)
+        for word in ("secret-body", "secret-path", "secret-query", "secret-header"):
+            self.assertNotIn(word, log)
+
+    def test_bad_policy_fails_to_start(self):
+        with open(os.path.join(self.tmp.name, "bad-acl.yaml"), "w") as f:
+            f.write("version: v2\n")
+        with open(os.path.join(self.tmp.name, "cfg.yaml"), "w") as f:
+            f.write("allow_missing_role: true\n")
+        r = subprocess.run([sys.executable, "-I", "-B", MAIN, "--config-file", os.path.join(self.tmp.name, "cfg.yaml"),
+                            "--egress-acl-file", os.path.join(self.tmp.name, "bad-acl.yaml"),
+                            "--listen-ip", "127.0.0.1", "--listen-port", str(free_port())],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        rec = json.loads(r.stderr.strip().splitlines()[-1])
+        self.assertEqual(rec["level"], "fatal")
+        self.assertIn("version must be v1", rec["msg"])
+
+    def test_handoff_and_drain(self):
+        # Two generations on one inherited socket, as widen runs them.
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(64)
+        self.addCleanup(lst.close)
+        ack_path = os.path.join(self.tmp.name, "ack.sock")
+        if os.path.exists(ack_path):
+            os.unlink(ack_path)
+        ack = socket.socket(socket.AF_UNIX)
+        ack.bind(ack_path)
+        ack.listen(8)
+        ack.settimeout(30)
+        self.addCleanup(ack.close)
+
+        def acked(p):
+            c, _ = ack.accept()
+            data = c.recv(200).decode()
+            c.close()
+            self.assertEqual(data, f"command: worker:ack%0Apid: {p.p.pid}%0A\n")
+
+        g1 = self.proxy(inherit=(lst, ack_path))
+        acked(g1)
+        status, s = g1.connect("localhost", self.echo.port)
+        held = tls(s, "localhost", self.echo.ca)
+        self.assertEqual(request(held, b"1"), {"body_bytes": 1})
+        g2 = self.proxy(inherit=(lst, ack_path))
+        acked(g2)
+        g1.p.send_signal(signal.SIGTERM)
+        time.sleep(1)
+        self.assertIsNone(g1.p.poll(), "a draining generation ends before its last connection")
+        self.assertEqual(request(held, b"22"), {"body_bytes": 2}, "an open tunnel keeps working while it drains")
+        before = len(g1.records("CANONICAL-PROXY-DECISION"))
+        for _ in range(3):
+            status, s = g2.connect("localhost", self.echo.port)
+            t = tls(s, "localhost", self.echo.ca)
+            self.assertEqual(request(t), {"body_bytes": 0})
+            t.close()
+        self.assertEqual(len(g1.records("CANONICAL-PROXY-DECISION")), before, "a draining generation accepted")
+        held.close()
+        g1.p.wait(10)
+        self.assertEqual(g1.p.returncode, 0)
+
+    def test_drain_ends_at_exit_timeout(self):
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(8)
+        self.addCleanup(lst.close)
+        ack_path = os.path.join(self.tmp.name, "ack2.sock")
+        if os.path.exists(ack_path):
+            os.unlink(ack_path)
+        ack = socket.socket(socket.AF_UNIX)
+        ack.bind(ack_path)
+        ack.listen(8)
+        ack.settimeout(30)
+        self.addCleanup(ack.close)
+        g = self.proxy(inherit=(lst, ack_path), exit_timeout="2s")
+        ack.accept()[0].close()
+        status, s = g.connect("localhost", self.echo.port)
+        self.addCleanup(s.close)
+        g.p.send_signal(signal.SIGTERM)
+        t0 = time.time()
+        g.p.wait(15)
+        self.assertLess(time.time() - t0, 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

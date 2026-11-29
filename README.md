@@ -6,7 +6,7 @@ Why Incus? Incus is the Linux Containers project's community fork of LXD, and it
 
 For kernel-level isolation, Boxen uses Incus's KVM virtual machines, which are its default. Each VM runs its own kernel, so anything that breaks out of the guest still has to get through the hypervisor. `--container` gives you a system container instead. [SANDBOX.md](SANDBOX.md) covers what each one stops and what it doesn't.
 
-For the network, Boxen builds on Stripe's [Smokescreen](https://github.com/stripe/smokescreen), the egress proxy Stripe built to control its own outbound traffic, and we stand on their shoulders too. Each environment reaches the internet only through its own Smokescreen proxy, which lets through only the hosts on its allowlist. Boxen adds one check of its own: an HTTPS connection has to name the host it asked for. See [Egress Allowlist](#egress-allowlist).
+For the network, Boxen builds on [mitmproxy](https://mitmproxy.org), the open-source HTTP and TLS proxy that has been maintained for over a decade, and we stand on its shoulders too. Each environment reaches the internet only through its own proxy, which lets through only the hosts on its allowlist. Boxen adds checks of its own: an HTTPS connection has to name the host it asked for, and large uploads are counted. Boxen's allowlist started out on Stripe's [Smokescreen](https://github.com/stripe/smokescreen), whose policy format and decisions it keeps. See [Egress Allowlist](#egress-allowlist).
 
 Why shell scripts? They introduce no dependencies, are ergonomic enough for simple systems administration tasks, and transparently convey their purpose.
 
@@ -804,7 +804,7 @@ Instances created before this keep the default bridge. What changes for new ones
 
 ### Egress Allowlist
 
-`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own [smokescreen](https://github.com/stripe/smokescreen) proxy in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. Nothing is decrypted: the proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
+`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. Nothing is decrypted: the proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
 
 ```bash
 bxn egress mode my-project enforce      # only listed hosts (restarts it the first time)
@@ -884,6 +884,8 @@ Without this, containers get an IPv6 address from Incus and prefer it (per RFC 6
 ## Tests
 
 Each `tests/*_test.sh` runs on its own with Bash and exits 0 when it passes. To run them all and exit nonzero if any fails: `rc=0; for t in tests/*_test.sh; do bash "$t" || { echo "FAILED: $t"; rc=1; }; done; [ "$rc" = 0 ]`. They use fakes (`tests/lib/fake_incus`, `tests/lib/fake_systemd`), so they need no Incus. The scripts under `tests/host/` need real Incus or systemd; each says where to run it.
+
+`tests/egress_proxy_test.sh` runs the egress proxy's own tests (`egress/boxen-mitmproxy/test_*.py`), including the proxy end to end on loopback. They need the mitmproxy that `egress/mitmproxy-requirements.txt` pins: the script uses `BOXEN_MITMPROXY_PYTHON`, or `python3` if it has it, or builds a virtual environment from the requirements in `~/.cache/boxen` (Python 3.12 or 3.13, and the network the first time). Without any of them it skips.
 
 ### Property tests
 

@@ -1,5 +1,6 @@
 # boxen.egress
-# Egress containers: each runs a smokescreen proxy per agent, and an agent's
+# Egress containers: each runs a proxy per agent (mitmproxy with bxn's addon,
+# egress/boxen-mitmproxy), and an agent's
 # allowlist is that proxy's policy. This file creates and converges the
 # egress containers, registers agents with them, builds each agent's policy
 # and applies it. Inside the container, egress/boxen-egress-ctl does the work.
@@ -162,7 +163,7 @@ egress_watches_uploads() { [[ "$(incus config get "$1" user.boxen.egress.upload-
 # --- Upload limits -------------------------------------------------------------
 # The proxy counts the bytes a container sends each host over the trailing
 # hour, and logs a host that goes over its limit; with the upload cap on and
-# the mode enforce, it cuts it (egress/boxen-smokescreen/uploads.go). Limits
+# the mode enforce, it cuts it (egress/boxen-mitmproxy/uploads.py). Limits
 # come from the shipped file, then the user's, then the container's own
 # setting; for each host, default or wildcard, the most specific source wins.
 
@@ -231,8 +232,10 @@ egress_upload_spec() {
 
 # The proxy payload egress_ensure installs in an egress container. Its
 # version is a hash of these files, so an update to bxn that changes any of
-# them is noticed: egress_update rebuilds and records it on the container.
-EGRESS_PAYLOAD="build-smokescreen.sh boxen-smokescreen/main.go boxen-smokescreen/uploads.go boxen-proxy-run boxen-egress-ctl"
+# them is noticed: egress_update reinstalls and records it on the container.
+# The addon's tests aren't part of it.
+EGRESS_PROXY_FILES="boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py"
+EGRESS_PAYLOAD="install-mitmproxy.sh mitmproxy-requirements.txt $EGRESS_PROXY_FILES boxen-proxy-run boxen-egress-ctl"
 egress_proxy_version() {
   local f
   for f in $EGRESS_PAYLOAD; do echo "== $f"; cat "$SCRIPT_DIR/egress/$f"; done | egress_sha256 | cut -c1-16
@@ -242,10 +245,10 @@ egress_is_ready() { [[ "$(incus config get "$1" user.boxen.egress.ready 2>/dev/n
 # True when an egress container that's set up runs an older proxy build.
 egress_outdated() { egress_is_ready "$1" && [[ "$(egress_installed_version "$1")" != "$(egress_proxy_version)" ]]; }
 
-# smokescreen takes one resolver: the first of BOXEN_RESOLVERS.
+# The proxy is given one resolver: the first of BOXEN_RESOLVERS.
 egress_resolver() { echo "${BOXEN_RESOLVERS%%,*}"; }
-# smokescreen refuses private addresses by default; these also cover shared
-# space (tailnets) and the rest of BOXEN_NET_PRIVATE.
+# The proxy refuses addresses that aren't globally routable whatever it's
+# told; these also cover the rest of BOXEN_NET_PRIVATE.
 egress_deny_ranges() { echo "${BOXEN_NET_PRIVATE// /,}"; }
 
 # The egress container's network rules. Out: TCP 80 and 443, and DNS to the
@@ -345,38 +348,50 @@ egress_ensure() {
   fi
   egress_sync_acl "$egress"
   egress_start "$egress"
-  log "Setting up $egress (builds smokescreen; takes a minute or two)..."
+  log "Setting up $egress (installs mitmproxy; takes a minute or two)..."
   incus exec "$egress" -- sh -c 'export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git jq >/dev/null' </dev/null ||
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl jq python3 python3-venv >/dev/null' </dev/null ||
     error "Could not install packages in $egress"
-  egress_install_payload "$egress" || error "Could not build smokescreen and install the proxy scripts in $egress"
+  egress_install_payload "$egress" || error "Could not install mitmproxy and the proxy scripts in $egress"
   egress_ctl "$egress" setup "$(egress_resolver)" "$(egress_deny_ranges)" </dev/null ||
     error "Could not set up the proxies in $egress"
   incus config set "$egress" user.boxen.egress.ready=1 "user.boxen.egress.version=$(egress_proxy_version)" \
     user.boxen.egress.upload-watch=1
 }
 
-# Builds smokescreen and installs the proxy scripts, from a staging
-# directory. The build replaces the binary only once it has worked, and the
-# scripts follow with a rename each, so a failure leaves the running proxies
-# and what the next generation starts from as they were.
+# Installs mitmproxy with bxn's addon and the proxy scripts, from a staging
+# directory. The install moves its link to the new build only once that has
+# worked (egress/install-mitmproxy.sh), and the scripts follow with a rename
+# each, so a failure leaves the running proxies and what the next generation
+# starts from as they were. An egress container set up before the proxy was
+# mitmproxy gets Python first, and loses the smokescreen binary at the end,
+# once nothing new starts it; generations still running it keep it.
 egress_install_payload() {
-  local egress="$1" stage=/root/boxen-egress-payload
-  incus exec "$egress" -- rm -rf "$stage" </dev/null &&
-    incus file push -p "$SCRIPT_DIR/egress/build-smokescreen.sh" "$egress$stage/build-smokescreen.sh" >/dev/null &&
-    incus file push -p "$SCRIPT_DIR/egress/boxen-smokescreen/main.go" "$egress$stage/main.go" >/dev/null &&
-    incus file push -p "$SCRIPT_DIR/egress/boxen-smokescreen/uploads.go" "$egress$stage/uploads.go" >/dev/null &&
-    incus file push -p --mode 0755 "$SCRIPT_DIR/egress/boxen-proxy-run" "$egress$stage/boxen-proxy-run" >/dev/null &&
+  local egress="$1" stage=/root/boxen-egress-payload f staged=()
+  incus exec "$egress" -- sh -c 'python3 -c "import ensurepip, venv" 2>/dev/null && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null' </dev/null ||
+    return 1
+  for f in $EGRESS_PROXY_FILES; do staged+=("$stage/${f##*/}"); done
+  incus exec "$egress" -- rm -rf "$stage" </dev/null || return 1
+  incus file push -p "$SCRIPT_DIR/egress/install-mitmproxy.sh" "$egress$stage/install-mitmproxy.sh" >/dev/null &&
+    incus file push -p "$SCRIPT_DIR/egress/mitmproxy-requirements.txt" "$egress$stage/mitmproxy-requirements.txt" >/dev/null ||
+    return 1
+  for f in $EGRESS_PROXY_FILES; do
+    incus file push -p "$SCRIPT_DIR/egress/$f" "$egress$stage/${f##*/}" >/dev/null || return 1
+  done
+  incus file push -p --mode 0755 "$SCRIPT_DIR/egress/boxen-proxy-run" "$egress$stage/boxen-proxy-run" >/dev/null &&
     incus file push -p --mode 0755 "$SCRIPT_DIR/egress/boxen-egress-ctl" "$egress$stage/boxen-egress-ctl" >/dev/null &&
-    incus exec "$egress" -- sh "$stage/build-smokescreen.sh" "$stage/main.go" "$stage/uploads.go" </dev/null &&
+    incus exec "$egress" -- sh "$stage/install-mitmproxy.sh" "$stage/mitmproxy-requirements.txt" "${staged[@]}" </dev/null >/dev/null &&
     incus exec "$egress" -- sh -c 'set -e; install -d -m 755 "$2"
-      mv -f "$1/boxen-proxy-run" "$2/boxen-proxy-run"; mv -f "$1/boxen-egress-ctl" "$3"; rm -rf "$1"' \
+      mv -f "$1/boxen-proxy-run" "$2/boxen-proxy-run"; mv -f "$1/boxen-egress-ctl" "$3"; rm -rf "$1"
+      rm -f "$2/smokescreen" "$2/smokescreen.commit" "$2/smokescreen.build"' \
       sh "$stage" "$BOXEN_EGRESS_LIB" "$BOXEN_EGRESS_CTL" </dev/null
 }
 
 # Moves an egress container that's set up to this bxn's proxy build: the
-# binary, the scripts, the shared units, then the version. Running
-# generations keep the binary they started with; each agent's policy id
+# build, the scripts, the shared units, then the version. Running
+# generations keep the build they started with; each agent's policy id
 # includes the version, so its next converge starts a new generation, which
 # widens when nothing else changed. Run under boxen_lock.
 # Returns 1 with a warning when it fails; the proxies keep serving.
@@ -384,7 +399,7 @@ egress_update() {
   local egress="$1" want
   want="$(egress_proxy_version)"
   egress_outdated "$egress" || return 0
-  log "Updating the proxy in $egress (builds smokescreen; takes a minute or two)..."
+  log "Updating the proxy in $egress (installs mitmproxy; takes a minute or two)..."
   if ! egress_install_payload "$egress" ||
      ! egress_ctl "$egress" setup "$(egress_resolver)" "$(egress_deny_ranges)" </dev/null; then
     warn "Could not update the proxy in $egress; its proxies keep serving as before. Retry: bxn egress refresh --all"
