@@ -132,8 +132,8 @@ egress_sha256() {
 # new build makes a new generation.
 # Usage: egress_policy_id <mode> <egress> < spec   (egress_spec's lines)
 # Off allows every public host, so its hosts aren't part of it: changing the
-# list while off makes no new generation. The upload watch runs in every
-# mode, so its lines always are.
+# list while off makes no new generation. The upload watch and secrets work
+# in every mode, so their lines always are.
 egress_policy_id() {
   local v=""
   [[ -z "${2:-}" ]] || v="$(egress_installed_version "$2")"
@@ -141,24 +141,34 @@ egress_policy_id() {
     echo "deny $(egress_deny_ranges)"
     # An egress container set up before builds had versions keeps its ids.
     [[ -z "$v" ]] || echo "proxy $v"
-    if [[ "$1" == off ]]; then grep '^upload-' || true; else cat; fi; } | egress_sha256 | cut -c1-16
+    if [[ "$1" == off ]]; then grep -E '^(upload-|secret )' || true; else cat; fi; } | egress_sha256 | cut -c1-16
 }
 
 # What an agent's proxy generation is built from, as egress/boxen-egress-ctl
-# gen reads it: its hosts, then the upload watch's lines. An egress container
-# set up before the watch existed, and not updated since, runs a ctl that
-# doesn't know those lines, so it gets the hosts alone, and its ids stay the
-# same.
+# gen reads it: its hosts, then the upload watch's lines, then its secrets'.
+# An egress container set up before the watch or secrets existed, and not
+# updated since, runs a ctl that doesn't know those lines, so it gets only
+# the lines it reads, and its ids stay the same.
 # Usage: egress_spec <agent> <egress>
 egress_spec() {
   local spec
   spec="$(egress_hosts "$1")" || return 1
-  if egress_watches_uploads "$2"; then
-    spec+=$'\n'"$(egress_upload_spec "$1")" || return 1
-  fi
+  spec+="$(egress_extra_spec "$1" "$2")" || return 1
   printf '%s\n' "$spec"
 }
+# The lines after the hosts, each with a newline before it.
+egress_extra_spec() {
+  local out=""
+  if egress_watches_uploads "$2"; then
+    out+=$'\n'"$(egress_upload_spec "$1")" || return 1
+  fi
+  if egress_supports_secrets "$2" && [[ -n "$(egress_secret_entries "$1")" ]]; then
+    out+=$'\n'"$(egress_secret_spec "$1")" || return 1
+  fi
+  printf '%s' "$out"
+}
 egress_watches_uploads() { [[ "$(incus config get "$1" user.boxen.egress.upload-watch 2>/dev/null)" == 1 ]]; }
+egress_supports_secrets() { [[ "$(incus config get "$1" user.boxen.egress.secrets-supported 2>/dev/null)" == 1 ]]; }
 
 # --- Upload limits -------------------------------------------------------------
 # The proxy counts the bytes a container sends each host over the trailing
@@ -230,11 +240,86 @@ egress_upload_spec() {
   awk -F'\t' 'NF { print "upload-limit " $1 " " $2 }' <<< "$limits"
 }
 
+# --- Placeholder secrets -------------------------------------------------------
+# A secret is a credential an agent's proxy puts into requests to the hosts
+# it's bound to, in place of a placeholder the container holds as $NAME
+# (egress/boxen-mitmproxy/placeholders.py). Its value goes once, on stdin, to
+# the egress container, and never into the container or bxn's records. The
+# container's record, user.boxen.egress.secrets, has an entry per secret,
+# "NAME:placeholder:rev:host+host", commas between; rev changes with the
+# value, so a new value makes a new generation, and the placeholder stays.
+
+EGRESS_SECRET_NAME_RE='^[A-Z_][A-Z0-9_]{0,63}$'
+EGRESS_CA_PATH=/usr/local/share/ca-certificates/bxn-egress.crt
+
+egress_secret_entries() { egress_split "$(incus config get "$1" user.boxen.egress.secrets 2>/dev/null)"; }
+
+# The secrets' lines, as the ctl's gen reads them: secret NAME placeholder rev host...
+egress_secret_spec() {
+  egress_secret_entries "$1" | awk -F: 'NF == 4 { gsub(/\+/, " ", $4); print "secret " $1 " " $2 " " $3 " " $4 }'
+}
+
+# Lowercase hex from the system's random source, <n> bytes of it.
+egress_random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+
+# "NAME host" for each host each secret is bound to, sorted: in the spec's
+# secret lines, or as the ctl's secrets lists the running generation's.
+egress_secret_pairs_spec() { awk '$1 == "secret" { for (i = 5; i <= NF; i++) print $2 " " $i }' | LC_ALL=C sort -u; }
+egress_secret_pairs_ctl() { awk 'NF >= 2 { for (i = 2; i <= NF; i++) print $1 " " $i }' | LC_ALL=C sort -u; }
+
+# The container's side of its secrets: each $NAME set to its placeholder, in
+# the Incus environment and /etc/environment, and the agent's certificate
+# authority in its trust store, so its tools accept the proxy for the hosts it
+# decrypts. With no secrets left, all of it is taken out again. Run once the
+# container runs; safe to repeat.
+# Usage: egress_write_secret_env <agent>
+egress_write_secret_env() {
+  local agent="$1" egress entries had e name ph lines="" set_args=() n ca
+  egress="$(incus config get "$agent" user.boxen.egress.container 2>/dev/null)"
+  entries="$(egress_secret_entries "$agent")"
+  had="$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" || had=""
+  for e in $entries; do
+    name="${e%%:*}" ph="${e#*:}"; ph="${ph%%:*}"
+    set_args+=("environment.$name=$ph")
+    lines+="$name=$ph"$'\n'
+  done
+  if [[ -n "$entries" ]]; then
+    ca="$(egress_ctl "$egress" ca "$agent" </dev/null)" && [[ "$ca" == *"BEGIN CERTIFICATE"* ]] ||
+      error "Could not read $agent's certificate authority from $egress"
+    set_args+=("environment.NODE_EXTRA_CA_CERTS=$EGRESS_CA_PATH" "environment.REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt")
+    lines+="NODE_EXTRA_CA_CERTS=$EGRESS_CA_PATH"$'\n'"REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"$'\n'
+  fi
+  # Names set before that aren't any more.
+  for n in ${had//,/ }; do
+    [[ " ${set_args[*]-} " == *" environment.$n="* ]] && continue
+    incus config unset "$agent" "environment.$n" >/dev/null 2>&1 || true
+  done
+  if [[ ${#set_args[@]} -gt 0 ]]; then
+    incus config set "$agent" "${set_args[@]}" >/dev/null || error "Could not set $agent's secret placeholders"
+  fi
+  { [[ -z "$entries" ]] || printf '%s\n' "$ca"; } |
+    incus exec "$agent" -- sh -c 'set -e
+      touch /etc/environment
+      sed -i "/^# bxn secrets: begin\$/,/^# bxn secrets: end\$/d" /etc/environment
+      if [ -n "$1" ]; then
+        cat > "$2.new" && mv "$2.new" "$2"
+        printf "# bxn secrets: begin\n%s# bxn secrets: end\n" "$1" >> /etc/environment
+      else
+        cat >/dev/null; rm -f "$2"
+      fi
+      update-ca-certificates --fresh >/dev/null 2>&1 || update-ca-certificates >/dev/null 2>&1' \
+      sh "$lines" "$EGRESS_CA_PATH" || error "Could not write $agent's secret placeholders and trust settings"
+  n="$(for e in $entries; do echo "${e%%:*}"; done)"
+  [[ -z "$entries" ]] || n+=$'\n'"NODE_EXTRA_CA_CERTS"$'\n'"REQUESTS_CA_BUNDLE"
+  incus config set "$agent" "user.boxen.egress.secret-env=$(printf '%s\n' "$n" | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')" >/dev/null ||
+    error "Could not record $agent's secret placeholders"
+}
+
 # The proxy payload egress_ensure installs in an egress container. Its
 # version is a hash of these files, so an update to bxn that changes any of
 # them is noticed: egress_update reinstalls and records it on the container.
 # The addon's tests aren't part of it.
-EGRESS_PROXY_FILES="boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py"
+EGRESS_PROXY_FILES="boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py boxen-mitmproxy/placeholders.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py"
 EGRESS_PAYLOAD="install-mitmproxy.sh mitmproxy-requirements.txt $EGRESS_PROXY_FILES boxen-proxy-run boxen-egress-ctl"
 egress_proxy_version() {
   local f
@@ -356,7 +441,7 @@ egress_ensure() {
   egress_ctl "$egress" setup "$(egress_resolver)" "$(egress_deny_ranges)" </dev/null ||
     error "Could not set up the proxies in $egress"
   incus config set "$egress" user.boxen.egress.ready=1 "user.boxen.egress.version=$(egress_proxy_version)" \
-    user.boxen.egress.upload-watch=1
+    user.boxen.egress.upload-watch=1 user.boxen.egress.secrets-supported=1
 }
 
 # Installs mitmproxy with bxn's addon and the proxy scripts, from a staging
@@ -405,8 +490,9 @@ egress_update() {
     warn "Could not update the proxy in $egress; its proxies keep serving as before. Retry: bxn egress refresh --all"
     return 1
   fi
-  # upload-watch: its ctl reads the upload watch's lines (egress_spec).
-  incus config set "$egress" "user.boxen.egress.version=$want" user.boxen.egress.upload-watch=1 >/dev/null ||
+  # upload-watch and secrets-supported: its ctl reads those lines (egress_spec).
+  incus config set "$egress" "user.boxen.egress.version=$want" user.boxen.egress.upload-watch=1 \
+    user.boxen.egress.secrets-supported=1 >/dev/null ||
     { warn "Could not record the proxy version on $egress. Retry: bxn egress refresh --all"; return 1; }
   log "Updated the proxy in $egress. Containers move to it when refreshed: bxn egress refresh --all"
 }
@@ -500,7 +586,7 @@ mode_rank() { case "$1" in enforce) echo 0 ;; report) echo 1 ;; off) echo 2 ;; *
 # Prints what it did: unchanged, widened or tightened.
 # Usage: egress_apply <agent> [--force]
 egress_apply() {
-  local agent="$1" force="${2:-}" egress mode hosts spec id cur cur_mode cur_hosts how gen
+  local agent="$1" force="${2:-}" egress mode hosts spec id cur cur_mode cur_hosts how gen cur_pairs
   egress="$(incus config get "$agent" user.boxen.egress.container 2>/dev/null)"
   [[ -n "$egress" ]] || error "$agent has no egress container"
   mode="$(incus config get "$agent" user.boxen.egress 2>/dev/null)"
@@ -508,9 +594,7 @@ egress_apply() {
   [[ "$(mode_rank "$mode")" -ge 0 ]] || error "$agent has an unknown egress mode: $mode"
   hosts="$(egress_hosts "$agent")" || error "Could not read $agent's hosts; its proxy stays as it is"
   spec="$hosts"
-  if egress_watches_uploads "$egress"; then
-    spec+=$'\n'"$(egress_upload_spec "$agent")" || return 1
-  fi
+  spec+="$(egress_extra_spec "$agent" "$egress")" || return 1
   id="$(printf '%s\n' "$spec" | egress_policy_id "$mode" "$egress")"
   cur="$(egress_ctl "$egress" status "$agent" </dev/null)" || error "Could not read $agent's proxy in $egress"
   if [[ "$(cut -f4 <<< "$cur")" == "$id" && "$(cut -f6 <<< "$cur")" == "yes" ]]; then
@@ -527,6 +611,16 @@ egress_apply() {
     if [[ "$mode" == "off" ]] ||
        [[ -z "$(LC_ALL=C comm -23 <(printf '%s\n' "$cur_hosts" | sed '/^$/d' | LC_ALL=C sort -u) <(printf '%s\n' "$hosts"))" ]]; then
       how=widen
+    fi
+  fi
+  # A secret removed, or a host taken off one, must stop being usable now:
+  # open connections through the proxy end. A new value, or a new secret or
+  # host, widens.
+  if [[ "$how" == widen ]] && egress_supports_secrets "$egress"; then
+    cur_pairs="$(egress_ctl "$egress" secrets "$agent" </dev/null | egress_secret_pairs_ctl)" ||
+      error "Could not read $agent's current secrets in $egress"
+    if [[ -n "$(LC_ALL=C comm -23 <(printf '%s\n' "$cur_pairs" | sed '/^$/d') <(printf '%s\n' "$spec" | egress_secret_pairs_spec))" ]]; then
+      how=tighten
     fi
   fi
   gen="$(printf '%s\n' "$spec" | egress_ctl "$egress" gen "$agent" "$mode" "$id")" ||
@@ -692,6 +786,8 @@ SH
 egress_clear_proxy_env() {
   incus exec "$1" -- sh -c '
     sed -i "/^# bxn proxy: begin\$/,/^# bxn proxy: end\$/d" /etc/environment 2>/dev/null
+    sed -i "/^# bxn secrets: begin\$/,/^# bxn secrets: end\$/d" /etc/environment 2>/dev/null
+    if [ -f '"$EGRESS_CA_PATH"' ]; then rm -f '"$EGRESS_CA_PATH"'; update-ca-certificates --fresh >/dev/null 2>&1; fi
     rm -f /etc/apt/apt.conf.d/95boxen-proxy /etc/systemd/system.conf.d/boxen-proxy.conf /etc/boxen/egress-banner
     for f in /home/*/.claude/CLAUDE.md /home/*/.codex/AGENTS.md; do
       [ -f "$f" ] && sed -i "/^<!-- bxn egress: begin -->\$/,/^<!-- bxn egress: end -->\$/d" "$f"
@@ -854,6 +950,12 @@ egress_converge() {
      [[ "$(incus config get "$agent" user.boxen.egress.env 2>/dev/null)" != "$(egress_proxy_url "$agent")" ]]; then
     egress_write_proxy_env "$agent"
   fi
+  # Its secrets' placeholders and the authority it trusts, again: a rebuilt
+  # egress container has a new authority.
+  if egress_running "$agent" && { [[ -n "$(egress_secret_entries "$agent")" ]] ||
+     [[ -n "$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" ]]; }; then
+    egress_write_secret_env "$agent"
+  fi
   if [[ "$was_locked" == 1 && "$r" == unchanged ]]; then r=locked; fi
   echo "$r"
 }
@@ -929,6 +1031,11 @@ whose TLS handshake names a different host is closed and logged.
 Very large uploads to one host (hundreds of megabytes within an hour) are
 logged, and may be cut. If a big push or upload fails partway with a closed
 connection, tell the user; they can see it with: bxn egress log $agent
+
+An environment variable whose value starts with bxn-secret- is a
+placeholder for a credential: the proxy puts the real one in its place on
+requests to the hosts it is for, so use it as you would the credential.
+Sent anywhere else, or in a URL, it is refused and logged.
 
 A failure that names DNS (EAI_AGAIN, ENOTFOUND, "Temporary failure in name
 resolution") means the tool skipped the proxy, not that the host is blocked.

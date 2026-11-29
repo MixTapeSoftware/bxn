@@ -16,7 +16,9 @@
 # copy listens on --listen-ip and --listen-port instead.
 #
 # BOXEN_TLS_NAME_CHECK (enforce, report or off), BOXEN_UPLOAD_LIMITS and
-# BOXEN_UPLOAD_CAP come from boxen-proxy-run, as before.
+# BOXEN_UPLOAD_CAP come from boxen-proxy-run, as before. So do BOXEN_SECRETS,
+# the generation's secrets file, and BOXEN_AGENT; the secrets' values and the
+# agent's certificate authority come from systemd, in CREDENTIALS_DIRECTORY.
 
 import os
 import sys
@@ -37,6 +39,7 @@ from mitmproxy.tools.dump import DumpMaster  # noqa: E402
 
 import addon  # noqa: E402
 import names  # noqa: E402
+import placeholders  # noqa: E402
 import policy  # noqa: E402
 import uploads  # noqa: E402
 
@@ -140,10 +143,22 @@ async def run(args) -> int:
     listener = Listener(fd)
     listener.install()
 
-    # mitmproxy writes a certificate authority to its confdir at start. This
-    # proxy decrypts nothing, so a throwaway one in the unit's private /tmp
-    # does; no client is ever given it.
+    swapper = None
+    agent = os.environ.get("BOXEN_AGENT", "")
+    creds = os.environ.get("CREDENTIALS_DIRECTORY")
     confdir = tempfile.mkdtemp(prefix="boxen-mitmproxy-")
+    if os.environ.get("BOXEN_SECRETS"):
+        swapper = placeholders.Swapper(placeholders.load(os.environ["BOXEN_SECRETS"], creds, agent))
+        # It decrypts for these secrets' hosts with the agent's own
+        # authority, the one its container trusts.
+        ca = os.path.join(creds or "", f"boxen.{agent}.ca")
+        if not creds or not os.path.isfile(ca):
+            raise policy.PolicyError(f"this generation has secrets, but no certificate authority for {agent} was passed in")
+        with open(ca, "rb") as src, open(os.path.join(confdir, "mitmproxy-ca.pem"), "wb") as dst:
+            dst.write(src.read())
+        os.chmod(os.path.join(confdir, "mitmproxy-ca.pem"), 0o600)
+    # Otherwise mitmproxy makes a throwaway authority in its confdir, in the
+    # unit's private /tmp, that nothing uses: this proxy decrypts nothing.
     opts = options.Options(confdir=confdir)
     master = DumpMaster(opts, with_termlog=False, with_dumper=False)
     # Most options belong to addons, so they exist only once the master has
@@ -161,8 +176,10 @@ async def run(args) -> int:
         # Plain HTTP bodies stream through instead of being held in memory.
         stream_large_bodies="256k",
     )
+    if pol.upstream_ca:
+        opts.update(ssl_verify_upstream_trusted_ca=pol.upstream_ca)
     resolver = mitmproxy_rs.dns.DnsResolver(name_servers=pol.resolvers or None, use_hosts_file=True)
-    boxen = addon.Boxen(pol, name_check, watch, resolver)
+    boxen = addon.Boxen(pol, name_check, watch, resolver, swapper)
     master.addons.add(boxen)
 
     loop = asyncio.get_running_loop()
@@ -204,7 +221,7 @@ def main(argv=None) -> int:
     root.setLevel(logging.WARNING)
     try:
         return asyncio.run(run(args))
-    except (policy.PolicyError, ValueError, OSError) as e:
+    except (policy.PolicyError, placeholders.SecretsError, ValueError, OSError) as e:
         # In msg: boxen-proxy-run's log filter drops a record's error field.
         # These name a file, a key or a socket, never traffic.
         addon.log("could not start: " + names.printable_text(str(e)), level="fatal")

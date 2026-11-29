@@ -45,6 +45,7 @@ What you give a container, anything in it can read and use:
 They live in the container's Incus environment, in `~/.zshenv`, or in the agent's config. The allowlist doesn't help here. A GitHub token can push to any repository it can write to, and github.com is on the list.
 
 - Give an agent container as few credentials as possible. The README's [daily flow](README.md#the-development-workflow) keeps them in a separate dev container that you drive yourself.
+- For an HTTP API token, use a [placeholder secret](NETWORKING.md#placeholder-secrets) (`bxn egress secret set`): the container holds only a placeholder, and its proxy adds the token to requests to the hosts you name. Anything in the container can still use the token on those hosts, but it can't copy it out.
 - Use fine-grained tokens, limited to the repositories the work needs, and short-lived where the service allows.
 - A template keeps logins made while it was built. Only the `GH_TOKEN` and `OP_SERVICE_ACCOUNT_TOKEN` exports and Tailscale's state are removed (see [Templates](README.md#templates)).
 

@@ -12,6 +12,7 @@ export PATH="$SANDBOX/bin:$PATH"
 # Redirect only the ctl's filesystem locations; execute its real commands.
 sed -e "s|^ETC=.*|ETC=$SANDBOX/etc|" \
     -e "s|^UNITS=.*|UNITS=$SANDBOX/units|" \
+    -e "s|^CREDSTORE=.*|CREDSTORE=$SANDBOX/credstore|" \
     -e "s|/run/|$SANDBOX/run/|g" \
     "$REPO_ROOT/egress/boxen-egress-ctl" > "$SANDBOX/ctl"
 bash "$SANDBOX/ctl" add api 4750
@@ -120,3 +121,68 @@ rm "$SANDBOX/lib/mitmproxy"
 if out="$(bash "$SANDBOX/proxy-run" api "$gen" 2>&1)"; then echo "FAIL: started with no build"; exit 1; fi
 [[ "$out" == *"no proxy build installed"* ]]
 echo 'ok: proxy-run refuses to start when no build is installed'
+
+# Secrets: values stored only by secret-set, from stdin; a generation binds
+# them by name and placeholder; the units import them; remove forgets them.
+grep -qxF 'ImportCredential=boxen.api.*' "$SANDBOX/units/boxen-gen_api@.service"
+grep -qxF 'ImportCredential=boxen.api.*' "$SANDBOX/units/boxen-check_api@.service"
+echo 'ok: both unit templates import only this agent credentials'
+sed -i -e "s|^LIB=.*|LIB=$SANDBOX/lib|" "$SANDBOX/ctl"
+# A stand-in for the build's Python, making an authority as mitmproxy's helper
+# writes one: key and certificate in one file.
+mkdir -p "$SANDBOX/lib/mitmproxy/venv/bin"
+printf '#!/bin/sh\nprintf -- "-----BEGIN PRIVATE KEY-----\\nkey\\n-----END PRIVATE KEY-----\\n-----BEGIN CERTIFICATE-----\\ncert for %%s\\n-----END CERTIFICATE-----\\n" "$5" > "$4/mitmproxy-ca.pem"\n' \
+  > "$SANDBOX/lib/mitmproxy/venv/bin/python"
+chmod +x "$SANDBOX/lib/mitmproxy/venv/bin/python"
+PH="bxn-secret-$(printf 'a%.0s' $(seq 1 40))"
+line="secret GH_TOKEN $PH 0123456789abcdef github.com api.github.com"
+if out="$(printf '%s\n' a.example "$line" | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef 2>&1)"; then
+  echo "FAIL: gen took a secret with no stored value"; exit 1
+fi
+[[ "$out" == *"no value stored for api's secret GH_TOKEN"* ]]
+echo 'ok: gen refuses a secret whose value was never stored'
+printf 'ghp_value\n' | bash "$SANDBOX/ctl" secret-set api GH_TOKEN
+[[ "$(cat "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN")" == ghp_value ]]
+[[ "$(stat -c %a "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN")" == 600 && "$(stat -c %a "$SANDBOX/credstore")" == 700 ]]
+echo 'ok: secret-set stores the value from stdin, one trailing newline dropped, readable by root only'
+for bad in '' $'two\nlines' $'tab\there'; do
+  if printf '%s' "$bad" | bash "$SANDBOX/ctl" secret-set api OTHER >/dev/null 2>&1; then echo "FAIL: secret-set took: $bad"; exit 1; fi
+done
+for bad in lower 1ST 'BAD-NAME'; do
+  if printf 'v' | bash "$SANDBOX/ctl" secret-set api "$bad" >/dev/null 2>&1; then echo "FAIL: secret-set took the name $bad"; exit 1; fi
+done
+echo 'ok: secret-set refuses an empty or multi-line value and a name that is not an environment variable'
+for bad in "secret GH_TOKEN bxn-secret-short 0123456789abcdef github.com" "secret GH_TOKEN $PH 0123456789abcdef" \
+           "secret GH_TOKEN $PH 0123456789abcdef *.github.com" "secret gh $PH 0123456789abcdef github.com"; do
+  if printf '%s\n' "$bad" | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef >/dev/null 2>&1; then echo "FAIL: gen took: $bad"; exit 1; fi
+done
+echo 'ok: gen refuses a malformed secret line, a wildcard host or a bad name'
+gen="$(printf '%s\n' a.example "$line" | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef)"
+[[ "$(cat "$SANDBOX/etc/agents/api/gens/$gen/secrets")" == "GH_TOKEN $PH github.com api.github.com" ]]
+[[ "$(cat "$SANDBOX/etc/agents/api/gens/$gen/secrets")" != *ghp_value* ]]
+grep -q "BEGIN PRIVATE KEY" "$SANDBOX/credstore/boxen.api.ca"
+echo 'ok: gen binds the secret by name and placeholder, never its value, and makes the authority'
+echo "$gen" > "$SANDBOX/etc/agents/api/current"
+[[ "$(bash "$SANDBOX/ctl" secrets api)" == "GH_TOKEN github.com api.github.com" ]]
+echo 'ok: secrets lists the current generation names and hosts'
+ca="$(bash "$SANDBOX/ctl" ca api)"
+[[ "$ca" == *"BEGIN CERTIFICATE"* && "$ca" != *PRIVATE* ]]
+echo 'ok: ca prints the certificate without its key'
+bash "$SANDBOX/ctl" add api-v2 4751 >/dev/null
+printf 'v2\n' | bash "$SANDBOX/ctl" secret-set api-v2 GH_TOKEN
+bash "$SANDBOX/ctl" secret-rm api GH_TOKEN
+[[ ! -e "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN" ]]
+bash "$SANDBOX/ctl" remove api
+[[ ! -e "$SANDBOX/credstore/boxen.api.ca" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN" ]]
+echo 'ok: secret-rm and remove forget this agent secrets and authority, and leave a similarly named agent alone'
+
+# log shows refused placeholders, and a request that named another host.
+{
+  rec '{"msg":"BOXEN-SECRET-REFUSED","time":"2026-11-06T11:00:00Z","connect_host":"github.com","connect_port":443,"secret":"NPM_TOKEN","reason":"sent to a host it isn'"'"'t bound to"}' 7
+  rec '{"msg":"BOXEN-TLS-NAME-CHECK","time":"2026-11-06T11:01:00Z","connect_host":"github.com","connect_port":443,"tls_name":"other.example","reason":"host_mismatch","enforced":true}' 7
+} > "$SANDBOX/journal.json"
+bash "$SANDBOX/ctl" add api 4750 >/dev/null
+log="$(bash "$SANDBOX/ctl" log api)"
+[[ "$log" == *$'github.com\t443\tsecret-refused\tplaceholder for NPM_TOKEN sent to a host it isn\'t bound to; refused\t7'* ]]
+[[ "$log" == *$'github.com\t443\tname-mismatch\trequest named other.example; closed\t7'* ]]
+echo 'ok: log shows a refused placeholder as secret-refused, and a request naming another host as name-mismatch'

@@ -181,7 +181,8 @@ echo "the proxy version"
 v="$(eg 'egress_proxy_version')"
 assert_eq "it's 16 hex digits" "yes" "$([[ "$v" =~ ^[0-9a-f]{16}$ ]] && echo yes || echo no)"
 for f in install-mitmproxy.sh mitmproxy-requirements.txt boxen-mitmproxy/main.py boxen-mitmproxy/addon.py \
-  boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py boxen-proxy-run boxen-egress-ctl; do
+  boxen-mitmproxy/names.py boxen-mitmproxy/placeholders.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py \
+  boxen-proxy-run boxen-egress-ctl; do
   rm -rf "$SANDBOX/repo2"; mkdir -p "$SANDBOX/repo2"; cp -R "$REPO_ROOT/egress" "$SANDBOX/repo2/egress"
   echo "# changed" >> "$SANDBOX/repo2/egress/$f"
   [[ "$v" != "$(eg "SCRIPT_DIR='$SANDBOX/repo2'; egress_proxy_version")" ]] && { PASS=$((PASS+1)); echo "  ok  a change to $f changes it"; } ||
@@ -208,8 +209,9 @@ assert_eq "it's set up" "1" "$(cfg $e user.boxen.egress.ready)"
 assert_contains "the ctl is set up with one resolver and the deny ranges" "setup 1.1.1.1 0.0.0.0/8,10.0.0.0/8," "$(ctl_calls $e)"
 stage=/root/boxen-egress-payload
 assert_contains "Python comes with its packages" "python3 python3-venv" "$(cat "$FAKE_INCUS_STATE/exec.log")"
-assert_contains "mitmproxy is installed in it, with bxn's addon" "sh $stage/install-mitmproxy.sh $stage/mitmproxy-requirements.txt $stage/main.py $stage/addon.py $stage/names.py $stage/policy.py $stage/uploads.py" "$(cat "$FAKE_INCUS_STATE/exec.log")"
-for f in mitmproxy-requirements.txt boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py; do
+assert_contains "mitmproxy is installed in it, with bxn's addon" "sh $stage/install-mitmproxy.sh $stage/mitmproxy-requirements.txt $stage/main.py $stage/addon.py $stage/names.py $stage/placeholders.py $stage/policy.py $stage/uploads.py" "$(cat "$FAKE_INCUS_STATE/exec.log")"
+for f in mitmproxy-requirements.txt boxen-mitmproxy/main.py boxen-mitmproxy/addon.py boxen-mitmproxy/names.py \
+  boxen-mitmproxy/placeholders.py boxen-mitmproxy/policy.py boxen-mitmproxy/uploads.py; do
   assert_eq "bxn's ${f##*/} went in" "yes" "$(cmp -s "$REPO_ROOT/egress/$f" "$FAKE_INCUS_STATE/instances/$e/root$stage/${f##*/}" && echo yes || echo no)"
 done
 assert_eq "it records that its ctl reads upload limits" "1" "$(cfg $e user.boxen.egress.upload-watch)"

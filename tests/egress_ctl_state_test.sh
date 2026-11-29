@@ -47,6 +47,7 @@ fresh() {
   export FAKE_SYSTEMD="$S/systemd" FAKE_SYSTEMD_ETC="$S/etc"
   sed -e "s|^ETC=.*|ETC=$S/etc|" \
       -e "s|^UNITS=.*|UNITS=$S/units|" \
+      -e "s|^CREDSTORE=.*|CREDSTORE=$S/credstore|" \
       -e "s|/run/|$S/run/|g" \
       "$REPO_ROOT/egress/boxen-egress-ctl" > "$S/ctl"
   ctl setup 1.1.1.1 "" >/dev/null
