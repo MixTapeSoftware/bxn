@@ -102,6 +102,13 @@ class Listener:
         for s in self.servers:
             s.close()
 
+    async def drained(self) -> None:
+        """Every connection a server accepted has closed. asyncio counts a
+        connection when it accepts it, before any of mitmproxy's or bxn's
+        code sees it (Python 3.12.1 and later), so none is missed; one still
+        in the socket's queue is left there for the next generation."""
+        await asyncio.gather(*(s.wait_closed() for s in self.servers))
+
 
 def send_ack() -> None:
     """The einhorn ack, as smokescreen sent it: URL-escaped YAML on one line.
@@ -117,6 +124,9 @@ def send_ack() -> None:
 
 
 async def run(args) -> int:
+    # The drain relies on Server.wait_closed waiting for accepted connections.
+    if sys.version_info < (3, 12, 1):
+        raise ValueError("needs Python 3.12.1 or later")
     pol = policy.load(args.egress_acl_file, args.config_file)
     name_check = os.environ.get("BOXEN_TLS_NAME_CHECK") or "enforce"
     if name_check not in ("enforce", "report", "off"):
@@ -165,7 +175,7 @@ async def run(args) -> int:
         listener.stop_accepting()
         if pol.exit_timeout > 0:
             try:
-                await asyncio.wait_for(boxen.idle.wait(), pol.exit_timeout)
+                await asyncio.wait_for(listener.drained(), pol.exit_timeout)
             except asyncio.TimeoutError:
                 pass
         master.shutdown()

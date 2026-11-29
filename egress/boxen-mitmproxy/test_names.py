@@ -111,6 +111,38 @@ class NameCheck(unittest.TestCase):
                         break
                 self.assertEqual(got, want)
 
+    def test_incremental_matches_all_at_once(self):
+        # One Hello fed what has arrived so far, as the proxy feeds it, gives
+        # the verdict check() gives on everything at once, however it's split.
+        rng = random.Random(3)
+        datas = [(hello("allowed.example"), "allowed.example"), (hello("other.example"), "allowed.example"),
+                 (records(message(hello("allowed.example")), 1), "allowed.example"),
+                 (b"GET / HTTP/1.1\r\n\r\n", "allowed.example")]
+        for data, host in datas:
+            want = names.check(data, host)
+            for _ in range(10):
+                h, held, i, got = names.Hello(), b"", 0, None
+                while i < len(data):
+                    j = i + rng.randint(1, 300)
+                    held += data[i:j]
+                    i = j
+                    r = h.check(held, host)
+                    if r[0]:
+                        got = r
+                        break
+                self.assertEqual(got, want)
+
+    def test_tiny_records_are_cheap(self):
+        # A ClientHello sent a byte a record, checked after every byte: each
+        # record is read once, so this stays far under a second.
+        data = records(message(hello("allowed.example")), 1)
+        import time
+        h, t = names.Hello(), time.monotonic()
+        for i in range(1, len(data) + 1):
+            r = h.check(data[:i], "allowed.example")
+        self.assertEqual(r, (True, "allowed.example", ""))
+        self.assertLess(time.monotonic() - t, 2.0)
+
     def test_random_bytes_never_pass(self):
         rng = random.Random(2)
         for _ in range(2000):

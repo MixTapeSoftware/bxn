@@ -19,7 +19,7 @@ import unittest
 
 from cryptography.hazmat.primitives import serialization
 
-HERE =os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(__file__))
 MAIN = os.path.join(HERE, "main.py")
 
 ACL = 'version: v1\nservices: []\ndefault:\n  project: bxn\n  action: {action}\n  allowed_domains:\n    - "localhost"\n'
@@ -299,6 +299,43 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(s.recv(100), b"")
         s.close()
         self.assertEqual(p.records("BOXEN-TLS-NAME-CHECK")[0]["reason"], "not_tls")
+
+    def test_hello_a_byte_at_a_time(self):
+        # A client that sends its ClientHello in more pieces than any client
+        # does is refused before mitmproxy holds them all.
+        import names
+        p = self.proxy()
+        ctx = ssl._create_unverified_context()
+        bio_in, bio_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+        obj = ctx.wrap_bio(bio_in, bio_out, server_hostname="localhost")
+        try:
+            obj.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        data = bio_out.read()
+        status, s = p.connect("localhost", self.echo.port)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.settimeout(10)
+        closed = False
+        try:
+            for i in range(names.MAX_WRITES + 50):
+                s.sendall(data[i:i + 1] if i < len(data) - 1 else b"")
+                time.sleep(0.002)
+        except OSError:
+            closed = True
+        try:
+            closed = closed or s.recv(10) == b""
+        except OSError:
+            closed = True
+        s.close()
+        self.assertTrue(closed)
+        r = p.records("BOXEN-TLS-NAME-CHECK")
+        self.assertEqual([x["reason"] for x in r], ["malformed"])
+        # The same ClientHello in a few writes goes through.
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "localhost", self.echo.ca)
+        self.assertEqual(request(t), {"body_bytes": 0})
+        t.close()
 
     def test_upload_cap(self):
         p = self.proxy(limits="default 200000\n", cap="on")

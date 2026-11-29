@@ -11,7 +11,8 @@
 # moved with a rename. A running generation resolved the link when it
 # started (boxen-proxy-run), and Python imports some modules only when first
 # used, so the directory it runs from is never changed or removed under it:
-# older builds are removed only once no process runs from them. A build that
+# older builds are removed only once no process runs from them, and the one
+# just replaced stays until the next install. A build that
 # fails leaves the link, and what the next generation starts from, as it was.
 #
 # Wheels only, so nothing compiles here; the hashes cover each platform's.
@@ -57,12 +58,16 @@ if [ ! -f "$dir/BUILD" ]; then
 fi
 
 # Moved into place with a rename, so the link is always one build or the other.
+prev="$(readlink "$LINK" 2>/dev/null || true)"
 ln -sfn "$(basename "$dir")" "$LINK.new"
 mv -T "$LINK.new" "$LINK"
 
-# Builds older than the current one, removed once nothing runs from them.
+# Builds older than the current one, removed once nothing runs from them. The
+# one the link named until now stays too: boxen-proxy-run may have resolved
+# the link to it a moment ago and not yet started Python, so no process names
+# it yet. The next install removes it, when nothing runs from it.
 for old in "$LIB"/mitmproxy-*; do
-  [ -d "$old" ] && [ "$old" != "$dir" ] || continue
+  [ -d "$old" ] && [ "$old" != "$dir" ] && [ "$(basename "$old")" != "$prev" ] || continue
   busy=0
   for c in /proc/[0-9]*/cmdline; do
     tr '\0' '\n' < "$c" 2>/dev/null | grep -q "^$old/" && { busy=1; break; }

@@ -34,50 +34,75 @@ def _whole(m: bytes) -> bool:
     return len(m) >= 4 and len(m) >= 4 + _msg_len(m)
 
 
-def check(held: bytes, host: str) -> tuple[bool, str, str]:
-    """Judge the bytes a client has sent at the start of a tunnel to host.
+# A client writes its ClientHello in one go, which arrives in at most a few
+# dozen pieces even at its largest. Until a verdict, the proxy keeps every
+# piece, and mitmproxy joins them each time one arrives, so a client that
+# sends a byte at a time is refused past this many, as malformed.
+MAX_WRITES = 256
 
-    Returns (done, name, reason). done is False while more bytes are needed.
-    Once done, reason is "" when the ClientHello names host, and otherwise
-    says why the tunnel is refused; name is the server name it gave, if any.
-    The verdict depends only on the records, never on how the client split
-    its writes.
-    """
-    b = held
-    # Every TLS connection starts with a handshake record (type 22). Anything
-    # else is another protocol, where the proxy can't see a name at all.
-    if b and b[0] != 22:
-        return True, "", NOT_TLS
-    end = 0
-    msg = b""
-    while not _whole(msg):
-        # The records so far and the next must fit in what may be held back.
-        if (len(msg) >= 4 and _msg_len(msg) > MAX_HELLO) or end + 5 > MAX_HELD:
+
+class Hello:
+    """What a tunnel's client has sent so far, read as it arrives: each record
+    is read once, so a ClientHello split into many tiny records costs no more
+    than one in a single record."""
+
+    __slots__ = ("end", "msg")
+
+    def __init__(self) -> None:
+        self.end = 0  # held[:end] is whole records, read into msg
+        self.msg = bytearray()  # the handshake bytes of those records
+
+    def check(self, held, host: str) -> tuple[bool, str, str]:
+        """Judge the bytes a client has sent at the start of a tunnel to host.
+        held is everything it has sent so far; each call's held starts with
+        the last call's.
+
+        Returns (done, name, reason). done is False while more bytes are
+        needed. Once done, reason is "" when the ClientHello names host, and
+        otherwise says why the tunnel is refused; name is the server name it
+        gave, if any. The verdict depends only on the records, never on how
+        the client split its writes.
+        """
+        b = held
+        # Every TLS connection starts with a handshake record (type 22).
+        # Anything else is another protocol, where the proxy can't see a name.
+        if b and b[0] != 22:
+            return True, "", NOT_TLS
+        msg = self.msg
+        while not _whole(msg):
+            # The records so far and the next must fit in what may be held back.
+            if (len(msg) >= 4 and _msg_len(msg) > MAX_HELLO) or self.end + 5 > MAX_HELD:
+                return True, "", MALFORMED
+            end = self.end
+            if len(b) - end < 5:
+                return False, "", ""
+            # Until the ClientHello is whole, a client sends only handshake
+            # records, none empty (RFC 8446, 5.1). A record longer than TLS
+            # allows isn't TLS.
+            n = b[end + 3] << 8 | b[end + 4]
+            if b[end] != 22 or n == 0 or n > MAX_RECORD or end + 5 + n > MAX_HELD:
+                return True, "", MALFORMED
+            if len(b) - end < 5 + n:
+                return False, "", ""
+            msg += b[end + 5 : end + 5 + n]
+            self.end = end + 5 + n
+        name = hello_name(bytes(msg))
+        if name is None:
+            # Not a ClientHello that parses, so a server might read a name out
+            # of it that this check didn't.
             return True, "", MALFORMED
-        if len(b) - end < 5:
-            return False, "", ""
-        # Until the ClientHello is whole, a client sends only handshake
-        # records, none empty (RFC 8446, 5.1). A record longer than TLS
-        # allows isn't TLS.
-        n = b[end + 3] << 8 | b[end + 4]
-        if b[end] != 22 or n == 0 or n > MAX_RECORD or end + 5 + n > MAX_HELD:
-            return True, "", MALFORMED
-        if len(b) - end < 5 + n:
-            return False, "", ""
-        msg += b[end + 5 : end + 5 + n]
-        end += 5 + n
-    name = hello_name(msg)
-    if name is None:
-        # Not a ClientHello that parses, so a server might read a name out of
-        # it that this check didn't.
-        return True, "", MALFORMED
-    if name == "":
-        # No name: a shared front end would pick a site some other way.
-        return True, "", NO_NAME
-    if not same_host(name, host):
-        # The tunnel was allowed for host and is being used for name.
-        return True, name, MISMATCH
-    return True, name, ""
+        if name == "":
+            # No name: a shared front end would pick a site some other way.
+            return True, "", NO_NAME
+        if not same_host(name, host):
+            # The tunnel was allowed for host and is being used for name.
+            return True, name, MISMATCH
+        return True, name, ""
+
+
+def check(held: bytes, host: str) -> tuple[bool, str, str]:
+    """Hello.check on all of held at once, for a caller with no state to keep."""
+    return Hello().check(held, host)
 
 
 def hello_name(msg: bytes) -> str | None:

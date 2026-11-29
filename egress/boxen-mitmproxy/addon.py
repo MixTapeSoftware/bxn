@@ -51,7 +51,7 @@ def log(msg: str, level: str = "info", **fields) -> None:
 class Tunnel:
     """One CONNECT tunnel: where it was allowed to go and what it sent."""
 
-    __slots__ = ("host", "port", "requested", "bytes_out", "decided", "closed")
+    __slots__ = ("host", "port", "requested", "bytes_out", "decided", "closed", "hello", "held", "seen", "writes")
 
     def __init__(self, host: str, port: int, requested: str) -> None:
         self.host = host  # normalized, as the allowlist and the watch see it
@@ -60,6 +60,11 @@ class Tunnel:
         self.bytes_out = 0
         self.decided = False  # its first layer has been chosen
         self.closed = False
+        # Until then, what the client has sent, read as it arrives.
+        self.hello = names.Hello()
+        self.held = bytearray()
+        self.seen = 0  # events of mitmproxy's NextLayer already read
+        self.writes = 0
 
 
 class Refuse(layer.Layer):
@@ -106,20 +111,10 @@ class Boxen:
         self.resolver = resolver
         self.tunnels: dict[str, Tunnel] = {}  # by server connection id
         self.client_tunnel: dict[str, str] = {}  # client id -> server id
-        self.clients = 0
-        self.idle = asyncio.Event()
-        self.idle.set()
 
     # --- connections ---------------------------------------------------------
 
-    def client_connected(self, client) -> None:
-        self.clients += 1
-        self.idle.clear()
-
     def client_disconnected(self, client) -> None:
-        self.clients = max(0, self.clients - 1)
-        if self.clients == 0:
-            self.idle.set()
         sid = self.client_tunnel.pop(client.id, None)
         t = self.tunnels.pop(sid, None) if sid else None
         if t is not None and not t.closed:
@@ -237,10 +232,20 @@ class Boxen:
             t.decided = True
             nl.layer = CountedTunnel(nl.context, t, self.watch)
             return
-        done, name, reason = names.check(nl.data_client(), t.host)
+        # Only the pieces that arrived since the last call, so each byte is
+        # read once (mitmproxy keeps them all in nl.events until a layer is set).
+        for ev in nl.events[t.seen:]:
+            if isinstance(ev, events.DataReceived) and ev.connection == nl.context.client:
+                t.held += ev.data
+                t.writes += 1
+        t.seen = len(nl.events)
+        done, name, reason = t.hello.check(t.held, t.host)
+        if not done and t.writes > names.MAX_WRITES:
+            done, name, reason = True, "", names.MALFORMED
         if not done:
             nl.layer = None
             return
+        t.held = bytearray()
         t.decided = True
         if reason:
             log(NAME_CHECK, level="warning", connect_host=names.printable(t.host),
