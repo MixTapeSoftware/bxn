@@ -322,6 +322,10 @@ egress_write_secret_env() {
     fi
     incus config unset "$agent" "environment.$n" >/dev/null 2>&1 || true
   done
+  # Recorded before they're set, so a failure from here on leaves every
+  # name bxn may have set in the record, and a later run takes it out.
+  incus config set "$agent" "user.boxen.egress.secret-env=$(printf '%s\n' "${had//,/$'\n'}" "$names" | sed '/^$/d' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//')" >/dev/null ||
+    error "Could not record $agent's secret placeholders"
   if [[ ${#set_args[@]} -gt 0 ]]; then
     incus config set "$agent" "${set_args[@]}" >/dev/null || error "Could not set $agent's secret placeholders"
   fi

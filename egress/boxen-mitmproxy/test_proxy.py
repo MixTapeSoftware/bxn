@@ -590,6 +590,36 @@ class ProxyTest(unittest.TestCase):
         g1.p.wait(10)
         self.assertEqual(g1.p.returncode, 0)
 
+    def test_second_sigterm_while_draining(self):
+        # The ctl's stop sends SIGTERM to a generation that may be draining
+        # already: it keeps draining, and only SIGKILL after TimeoutStopSec
+        # ends it early.
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(8)
+        self.addCleanup(lst.close)
+        ack_path = os.path.join(self.tmp.name, "ack3.sock")
+        if os.path.exists(ack_path):
+            os.unlink(ack_path)
+        ack = socket.socket(socket.AF_UNIX)
+        ack.bind(ack_path)
+        ack.listen(8)
+        ack.settimeout(30)
+        self.addCleanup(ack.close)
+        g = self.proxy(inherit=(lst, ack_path))
+        ack.accept()[0].close()
+        status, s = g.connect("localhost", self.echo.port)
+        held = tls(s, "localhost", self.echo.ca)
+        g.p.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
+        g.p.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
+        self.assertIsNone(g.p.poll(), "a second SIGTERM ended the drain")
+        self.assertEqual(request(held, b"x"), {"body_bytes": 1})
+        held.close()
+        g.p.wait(10)
+        self.assertEqual(g.p.returncode, 0)
+
     def test_drain_ends_at_exit_timeout(self):
         lst = socket.socket()
         lst.bind(("127.0.0.1", 0))

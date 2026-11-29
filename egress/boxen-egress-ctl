@@ -327,7 +327,7 @@ cmd_gen() {
           valid_host "$h" && [[ "$h" != \** ]] || die "bad host for secret $name: $h"
         done
         [[ -s "$(secret_file "$agent" "$name")" ]] ||
-          die "no value stored for $agent's secret $name; set it again on the host"
+          die "no value stored for $agent's secret $name; set it again on the host: bxn egress secret set $agent $name $sh"
         secrets+="$name $ph $sh"$'\n' ;;
       *)
         valid_host "$host" || die "bad hostname: $host"
@@ -404,6 +404,23 @@ CertStore.create_store(Path(sys.argv[1]), "mitmproxy", 2048, organization="bxn",
   fi
   install -m 600 "$tmp/mitmproxy-ca.pem" "$f.new" && mv "$f.new" "$f"
   rm -rf "$tmp"
+}
+
+# Deletes the values the current generation doesn't bind, once a change has
+# made it current: a secret removed (its rm may have stopped before
+# secret-rm), or one whose set stopped before its record. Generations still
+# draining took their values when they started; boot starts only the current
+# one. So the store holds nothing that nothing will use.
+prune_secrets() {
+  local agent="$1" cur f name
+  cur="$(current "$agent")"
+  [[ "$cur" == none ]] && return 0
+  for f in "$CREDSTORE"/boxen."$agent".secret.*; do
+    [[ -e "$f" ]] || continue
+    name="${f##*.secret.}"
+    awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$(gen_dir "$agent" "$cur")/secrets" 2>/dev/null ||
+      rm -f "$f"
+  done
 }
 
 # The certificate the agent's container trusts, without its key.
@@ -559,6 +576,7 @@ cmd_widen() {
   set_current "$agent" "$gen"
   for g in $old; do systemctl kill --kill-whom=main --signal=SIGTERM "$(gen_unit "$agent" "$g")" 2>/dev/null || true; done
   rm -f "$(stopping_file "$agent")"
+  prune_secrets "$agent"
 }
 
 cmd_tighten() {
@@ -590,6 +608,7 @@ cmd_tighten() {
   [[ -z "${left// /}" ]] ||
     die "tighten $agent/$gen: it serves, but old generations still run: $left; status says stopping until a later command stops them"
   rm -f "$(stopping_file "$agent")"
+  prune_secrets "$agent"
 }
 
 # Ends every generation and confirms none is left.

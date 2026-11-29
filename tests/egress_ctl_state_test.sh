@@ -330,6 +330,41 @@ assert_eq "an older one that isn't current is not" "no" "$([[ -d "$S/etc/agents/
 ctl boot
 assert_eq "boot starts it" "1" "$(active_gens a)"
 
+echo "a secret's value outlives nothing that binds it"
+# The store holds only values the current generation binds: an rm cut short
+# after its new generation took over, or a set cut short before its record,
+# leaves a value nothing will use, and the next change that goes through
+# takes it out.
+fresh
+mkdir -p "$S/lib/mitmproxy/venv/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "-----BEGIN CERTIFICATE-----" x "-----END CERTIFICATE-----" > "$4/mitmproxy-ca.pem"\n' > "$S/lib/mitmproxy/venv/bin/python"
+chmod +x "$S/lib/mitmproxy/venv/bin/python"
+sed -i "s|^LIB=.*|LIB=$S/lib|" "$S/ctl"
+ctl add a 4750
+PH="bxn-secret-$(printf 'a%.0s' $(seq 1 40))"
+printf 'one' | ctl secret-set a ONE
+printf 'two' | ctl secret-set a TWO
+gen a enforce 1111aaaa h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret TWO $PH 0123456789abcdef h1.example.com" >/dev/null
+ctl widen a 1
+assert_eq "both values stay while both are bound" "yes yes" "$([[ -s "$S/credstore/boxen.a.secret.ONE" ]] && echo yes) $([[ -s "$S/credstore/boxen.a.secret.TWO" ]] && echo yes)"
+# rm TWO: its new generation took over, and the rm stopped before secret-rm.
+gen a enforce 2222bbbb h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" >/dev/null
+ctl tighten a 2
+assert_eq "a value the current generation no longer binds is gone" "no" "$([[ -e "$S/credstore/boxen.a.secret.TWO" ]] && echo yes || echo no)"
+assert_eq "the one it binds stays" "one" "$(cat "$S/credstore/boxen.a.secret.ONE")"
+# set THREE stopped after storing its value, before its record.
+printf 'three' | ctl secret-set a THREE
+gen a enforce 3333cccc h1.example.com wide.example.com "secret ONE $PH 0123456789abcdef h1.example.com" >/dev/null
+ctl widen a 3
+assert_eq "a value stored but never recorded goes at the next change" "no" "$([[ -e "$S/credstore/boxen.a.secret.THREE" ]] && echo yes || echo no)"
+assert_eq "the authority stays" "yes" "$([[ -s "$S/credstore/boxen.a.ca" ]] && echo yes || echo no)"
+# A change that doesn't go through takes nothing out.
+printf 'four' | ctl secret-set a FOUR
+gen a enforce 4444dddd h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret FOUR $PH 0123456789abcdef h1.example.com" >/dev/null
+FAKE_SYSTEMD_START_FAIL='boxen-gen_a@4.service' run tighten a 4
+assert_eq "a failed tighten" "1" "$RC"
+assert_eq "leaves ONE's value" "one" "$(cat "$S/credstore/boxen.a.secret.ONE" 2>/dev/null)"
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

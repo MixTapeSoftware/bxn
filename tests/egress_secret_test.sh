@@ -153,6 +153,28 @@ FAKE_INCUS_FAIL_CALL='user\.boxen\.egress\.secrets$' run_in "v" secret set box O
 assert_contains "set says it couldn't read them" "Could not read box's secrets; nothing changed" "$OUT"
 eg secret rm box KEEP_TOKEN >/dev/null 2>&1
 
+echo "a failure partway through writing the container's side"
+# The placeholder goes into the Incus environment first; if writing
+# /etc/environment then fails, the name must still be recorded as bxn's, or
+# a later rm never unsets it.
+FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run_in "v" secret set box HALF_TOKEN github.com
+assert_eq "the write fails" "1" "$RC"
+run secret rm box HALF_TOKEN
+assert_eq "a later rm still takes its placeholder out" "" "$(cfg box environment.HALF_TOKEN)"
+
+echo "a set cut short after its record"
+# The value is stored and the record written, but the converge never ran:
+# the next refresh applies it, placeholder and all.
+printf 'late\n' | bash "$FAKE_EGRESS_CTL" "$CTL" secret-set box LATE_TOKEN >/dev/null
+late_ph="bxn-secret-$(printf 'c%.0s' $(seq 1 40))"
+incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets)${late_ph:+,}LATE_TOKEN:$late_ph:0123456789abcdef:github.com"
+incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets | sed 's/^,//')"
+run refresh box
+assert_eq "refresh finishes it" "0" "$RC"
+assert_contains "its generation binds it" "secret LATE_TOKEN $late_ph " "$(cat "$CTL/box/gens/$(gen_of box)/secrets")"
+assert_eq "and the container gets its placeholder" "$late_ph" "$(cfg box environment.LATE_TOKEN)"
+eg secret rm box LATE_TOKEN >/dev/null 2>&1
+
 echo "refusals"
 run_in "v" secret set box lower_case github.com
 assert_contains "a name that isn't an environment variable's" "Not a secret name bxn accepts" "$OUT"
