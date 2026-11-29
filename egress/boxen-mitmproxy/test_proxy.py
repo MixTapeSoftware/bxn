@@ -512,13 +512,18 @@ class ProxyTest(unittest.TestCase):
                          [("OTHER", "sent to a host it isn't bound to"), ("GH_TOKEN", "in a URL")])
 
     def test_request_must_name_the_tunnels_host(self):
-        p = self.secret_proxy()
-        t = self.decrypted(p)
-        t.sendall(b"GET / HTTP/1.1\r\nHost: other.example\r\nAuthorization: Bearer " + PH.encode() + b"\r\n\r\n")
-        self.assertIn(b" 403 ", t.recv(4096))
-        t.close()
-        r = p.records("BOXEN-TLS-NAME-CHECK")[0]
-        self.assertEqual((r["reason"], r["tls_name"]), ("host_mismatch", "other.example"))
+        # In every mode: report and off let a mismatched handshake through
+        # unread, but a decrypted request naming another host never gets the
+        # secret.
+        for action, mode in (("enforce", "enforce"), ("report", "report"), ("open", "off")):
+            p = self.secret_proxy(action=action, name_check=mode)
+            t = self.decrypted(p)
+            t.sendall(b"GET / HTTP/1.1\r\nHost: other.example\r\nAuthorization: Bearer " + PH.encode() + b"\r\n\r\n")
+            self.assertIn(b" 403 ", t.recv(4096), mode)
+            t.close()
+            r = p.records("BOXEN-TLS-NAME-CHECK")[0]
+            self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
+            p.stop()
 
     def test_secret_without_value(self):
         p = self.secret_proxy(secrets=[("GH_TOKEN", PH, None, ["localhost"])])
