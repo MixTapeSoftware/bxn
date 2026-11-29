@@ -1,0 +1,36 @@
+tests/egress_install_test.sh
+  s_aa6e0db9778869::t_615bed129d980a 1-70,78-88
+  s_aa6e0db9778869::t_bf725e6c9c74b4 71-77
+egress/boxen-mitmproxy/test_proxy.py
+  s_aa6e0db9778869::t_2607a47f5575e0 22
+  s_aa6e0db9778869::t_2dcef25c71c29e 303-339
+egress/boxen-mitmproxy/test_names.py
+  s_aa6e0db9778869::t_2dcef25c71c29e 114-145
+egress/boxen-mitmproxy/main.py
+  s_aa6e0db9778869::t_2607a47f5575e0 105-110,178
+  s_aa6e0db9778869::t_c503830a0f5113 127-129
+  s_aa6e0db9778869::t_b942cecd3f5ea8 111
+egress/boxen-mitmproxy/addon.py
+  s_aa6e0db9778869::t_2607a47f5575e0 54,63-67,235-244,248
+egress/install-mitmproxy.sh
+  s_aa6e0db9778869::t_41158a98e96d0e 14-15
+  s_aa6e0db9778869::t_c503830a0f5113 61,65-68,70
+egress/boxen-mitmproxy/names.py
+  s_aa6e0db9778869::t_5696d45ec12e43 37-92,94-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e4175a9cbdad8cc4c84095fb75f2ded297d94366",
+  "prompts": {},
+  "sessions": {
+    "s_aa6e0db9778869": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eb2f3440-a247-41e8-a60d-0f388ab06ba1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
