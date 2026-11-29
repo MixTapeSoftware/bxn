@@ -1,0 +1,21 @@
+boxen.egress
+  s_aa6e0db9778869::t_06606c0da02702 317
+egress/boxen-egress-ctl
+  s_aa6e0db9778869::t_06606c0da02702 427-430
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "912a88d927f509fdc1a6b16202b271334bd3a78c",
+  "prompts": {},
+  "sessions": {
+    "s_aa6e0db9778869": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "eb2f3440-a247-41e8-a60d-0f388ab06ba1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
