@@ -49,6 +49,7 @@ egress/boxen-mitmproxy/main.py
   s_aa6e0db9778869::t_9768de90060bc9 19-21,42,146-148,150-161,182,224
 egress/boxen-mitmproxy/addon.py
   s_aa6e0db9778869::t_234b39bfb954fa 15-19,34,39,46,72,117-118,120,211-214,217-278,326-334
+  s_aa6e0db9778869::t_0fb48646bb14e0 62-63
 tests/lib/fake_egress_ctl
   s_aa6e0db9778869::t_d89cc26183e275 10-12,32-40,68-72
 tests/egress_secret_test.sh
