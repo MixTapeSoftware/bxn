@@ -766,8 +766,8 @@ cmd_secret() {
   esac
   need_allowlist "$c"
   egress="$(incus config get "$c" user.boxen.egress.container 2>/dev/null)"
-  entries="$(egress_secret_entries "$c")"
   if [[ "$sub" == ls ]]; then
+    entries="$(egress_secret_entries "$c")" || error "Could not read $c's secrets"
     if [[ -z "$entries" ]]; then echo "$c has no secrets. Add one: bxn egress secret set $c <NAME> <host>... (reads the value from stdin)"; return 0; fi
     printf '%-24s %s\n' NAME HOSTS
     for e in $entries; do
@@ -780,12 +780,26 @@ cmd_secret() {
     error "Not a secret name bxn accepts: $name (an environment variable's: capital letters, digits and _)"
   egress_supports_secrets "$egress" ||
     error "$egress runs an older proxy build, without secrets. Update it first: bxn egress refresh --all"
+  if [[ "$sub" == set ]]; then
+    for h in "$@"; do
+      [[ "$h" != \** ]] || error "A secret's host is one name, not a wildcard: $h"
+      h="$(egress_host "$h")" || error "Not a hostname bxn accepts: $h"
+      hosts+="${hosts:++}$h"
+    done
+    egress_running "$c" || error "$c isn't running. Start it first: incus start $c"
+    # Before the lock: a prompt mustn't hold up other bxn commands.
+    read_secret v "Value for $name (not shown): "
+    [[ -n "$v" ]] || error "No value given for $name"
+  fi
+  # The record is read under the lock, so two changes at once can't both
+  # start from the same list and lose one.
+  boxen_lock
+  entries="$(egress_secret_entries "$c")" || { boxen_unlock; error "Could not read $c's secrets; nothing changed"; }
   keep=""
   for e in $entries; do
     if [[ "${e%%:*}" == "$name" ]]; then ph="${e#*:}"; ph="${ph%%:*}"; else keep+="$e,"; fi
   done
   if [[ "$sub" == rm ]]; then
-    boxen_lock
     incus config set "$c" "user.boxen.egress.secrets=${keep%,}" >/dev/null || { boxen_unlock; error "Could not save $c's secrets"; }
     if ! converge_one "$c"; then
       boxen_unlock
@@ -797,19 +811,10 @@ cmd_secret() {
     log "$c: $name removed"
     return 0
   fi
-  for h in "$@"; do
-    [[ "$h" != \** ]] || error "A secret's host is one name, not a wildcard: $h"
-    h="$(egress_host "$h")" || error "Not a hostname bxn accepts: $h"
-    hosts+="${hosts:++}$h"
-  done
-  egress_running "$c" || error "$c isn't running. Start it first: incus start $c"
-  read_secret v "Value for $name (not shown): "
-  [[ -n "$v" ]] || error "No value given for $name"
   # A placeholder the container already holds stays, so its running tools
   # keep working; only the revision says the value changed.
   [[ -n "$ph" ]] || ph="bxn-secret-$(egress_random_hex 20)"
   rev="$(egress_random_hex 8)"
-  boxen_lock
   printf '%s' "$v" | egress_ctl "$egress" secret-set "$c" "$name" ||
     { boxen_unlock; error "Could not store $name's value in $egress"; }
   v=""

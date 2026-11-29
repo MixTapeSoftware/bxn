@@ -122,6 +122,37 @@ run secret rm box GH_TOKEN
 assert_eq "with none left, the trust setting goes too" "" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
 assert_eq "and the record is empty" "" "$(cfg box user.boxen.egress.secrets)"
 
+echo "two changes at once"
+( printf 'a\n' | eg secret set box ONE_TOKEN github.com >/dev/null 2>&1 ) &
+( printf 'b\n' | eg secret set box TWO_TOKEN github.com >/dev/null 2>&1 ) &
+wait
+assert_contains "neither loses the other's binding" "ONE_TOKEN:" "$(cfg box user.boxen.egress.secrets)"
+assert_contains "both are recorded" "TWO_TOKEN:" "$(cfg box user.boxen.egress.secrets)"
+eg secret rm box ONE_TOKEN >/dev/null 2>&1; eg secret rm box TWO_TOKEN >/dev/null 2>&1
+
+echo "the container's own trust settings"
+incus config set box environment.NODE_EXTRA_CA_CERTS=/home/dev/corp-ca.pem
+run_in "v" secret set box TRUST_TOKEN github.com
+assert_eq "a value the container set itself stays" "/home/dev/corp-ca.pem" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_contains "and bxn says what that means" "sets NODE_EXTRA_CA_CERTS itself, so bxn leaves it" "$OUT"
+assert_eq "the other is set" "/etc/ssl/certs/ca-certificates.crt" "$(cfg box environment.REQUESTS_CA_BUNDLE)"
+run secret rm box TRUST_TOKEN
+assert_eq "removing the last secret leaves the container's own" "/home/dev/corp-ca.pem" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_eq "and takes out what bxn set" "" "$(cfg box environment.REQUESTS_CA_BUNDLE)"
+incus config unset box environment.NODE_EXTRA_CA_CERTS
+
+echo "a record that can't be read"
+run_in "v" secret set box KEEP_TOKEN github.com
+gen_before="$(gen_of box)"
+ph_keep="$(cfg box environment.KEEP_TOKEN)"
+FAKE_INCUS_FAIL_CALL='user\.boxen\.egress\.secrets$' run refresh box
+assert_eq "a refresh fails rather than dropping the secrets" "1" "$RC"
+assert_eq "no generation without them" "$gen_before" "$(gen_of box)"
+assert_eq "the placeholder stays in the container" "$ph_keep" "$(cfg box environment.KEEP_TOKEN)"
+FAKE_INCUS_FAIL_CALL='user\.boxen\.egress\.secrets$' run_in "v" secret set box OTHER_TOKEN github.com
+assert_contains "set says it couldn't read them" "Could not read box's secrets; nothing changed" "$OUT"
+eg secret rm box KEEP_TOKEN >/dev/null 2>&1
+
 echo "refusals"
 run_in "v" secret set box lower_case github.com
 assert_contains "a name that isn't an environment variable's" "Not a secret name bxn accepts" "$OUT"
