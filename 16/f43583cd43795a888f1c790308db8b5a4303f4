@@ -1,0 +1,32 @@
+boxen.create
+  s_65680940c87011::t_7fcef7fca25531 65
+plugins/50-hermes.sh
+  s_65680940c87011::t_6998f3c03feee2 31
+  s_65680940c87011::t_b3da68ec22c591 46-50
+  s_65680940c87011::t_638d73db285542 1-30,32-40,43-45,51-54
+  s_65680940c87011::t_7fcef7fca25531 41-42
+tests/agent_support_test.sh
+  s_65680940c87011::t_7fcef7fca25531 46,53-54,64
+tests/hermes_plugin_test.sh
+  s_65680940c87011::t_c828081444502c 1-30,34-39,45-68,70-97,100-102,104-137
+  s_65680940c87011::t_6998f3c03feee2 31,69,103
+  s_65680940c87011::t_b3da68ec22c591 32-33,40-44,98-99
+README.md
+  s_65680940c87011::t_7fcef7fca25531 3,86,179,280,293-301,329,366
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "16f43583cd43795a888f1c790308db8b5a4303f4",
+  "prompts": {},
+  "sessions": {
+    "s_65680940c87011": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "48860535-de0a-4784-9cf7-ea0a6c2b274c",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
