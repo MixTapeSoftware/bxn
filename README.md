@@ -43,6 +43,8 @@ Why shell scripts? They introduce no dependencies, are ergonomic enough for simp
 - `~/.local/bin` in your `PATH`
 - `jq` — only for `bxn status` (preinstalled on macOS 15+; `sudo apt install jq` on Ubuntu)
 
+> **Note:** Most of the work on Boxen so far has gone into Linux. macOS is supported but not well tested, so expect rough edges there, and please report what you find.
+
 ## Install
 
 ```bash
