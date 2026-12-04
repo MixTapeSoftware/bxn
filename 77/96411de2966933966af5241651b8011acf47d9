@@ -1,0 +1,19 @@
+README.md
+  s_65680940c87011::t_75e01b1c36a782 46-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7796411de2966933966af5241651b8011acf47d9",
+  "prompts": {},
+  "sessions": {
+    "s_65680940c87011": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "48860535-de0a-4784-9cf7-ea0a6c2b274c",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
