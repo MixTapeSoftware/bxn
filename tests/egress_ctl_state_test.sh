@@ -3,7 +3,7 @@
 # The real egress/boxen-egress-ctl against a fake systemd (tests/lib/fake_systemd):
 # how proxy generations move through widen, tighten, check, stop, remove and
 # boot when a command is cut short or two of them meet.
-# tests/host/egress_ctl_test.sh runs it with the real systemd and smokescreen.
+# tests/host/egress_ctl_test.sh runs it with the real systemd and proxy.
 # Needs flock and jq, so Linux.
 # Run: bash tests/egress_ctl_state_test.sh
 

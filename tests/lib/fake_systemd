@@ -4,7 +4,7 @@
 # egress/boxen-egress-ctl can run in a sandbox. Linked into a test's PATH as
 # systemctl, journalctl, systemd-escape, curl and sleep; it acts on the name
 # it was called by. tests/host/egress_ctl_test.sh runs the ctl with the real
-# systemd and smokescreen.
+# systemd and proxy.
 #
 # State under $FAKE_SYSTEMD:
 #   units/<unit>   "<state> <pid>"; state is active, draining or inactive
@@ -49,7 +49,7 @@ systemctl_() {
   local cmd="$1" u p f n pid; shift
   echo "systemctl $cmd $*" >> "$F/calls"
   case "$cmd" in
-    daemon-reload|enable|disable|reset-failed) return 0 ;;
+    daemon-reload|enable|disable|reset-failed|set-property) return 0 ;;
     start)
       u="$1"
       case "$u" in

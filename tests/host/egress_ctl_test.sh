@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # tests/host/egress_ctl_test.sh
-# Runs egress/boxen-egress-ctl for real, with systemd and a smokescreen v0.1.0
-# build, the way an egress container does. Run it in a throwaway machine or
-# container with systemd and sudo, not on a host you care about:
+# Runs egress/boxen-egress-ctl for real, with systemd and bxn's proxy
+# (mitmproxy with egress/boxen-mitmproxy, installed by
+# egress/install-mitmproxy.sh), the way an egress container does. Run it in a
+# throwaway machine or container with systemd, sudo, python3 with venv, and
+# the network for the install, not on a host you care about:
 #
-#   bash tests/host/egress_ctl_test.sh /path/to/smokescreen [/path/to/jq]
+#   bash tests/host/egress_ctl_test.sh [/path/to/jq]
 #   bash tests/host/egress_ctl_test.sh --cleanup
 #
-# The binary is bxn's build (egress/build-smokescreen.sh), so its TLS name
-# check runs too; the test clients start each tunnel with a ClientHello.
+# The proxy's TLS name check runs too; the test clients start each tunnel
+# with a ClientHello.
 #
-# It installs the ctl, the wrapper and the binary at their egress-container
+# It installs the ctl, the wrapper and the proxy at their egress-container
 # paths, units named boxen-*, and h1-h9.proto.test in /etc/hosts, then removes
 # them all. The test clients come from tests/host/proxy_swap. The only
 # test-only change to a generation: allow_ranges for 127.0.0.0/8, so the
@@ -44,13 +46,14 @@ cleanup() {
   echo "removed the test install"
 }
 [[ "${1:-}" == "--cleanup" ]] && { cleanup; exit 0; }
-SMOKESCREEN="${1:?usage: egress_ctl_test.sh /path/to/smokescreen [/path/to/jq] | --cleanup}"
-JQ="${2:-$(command -v jq || true)}"
-[[ -x "$JQ" ]] || { echo "needs jq: pass its path as the second argument"; exit 1; }
+JQ="${1:-$(command -v jq || true)}"
+[[ -x "$JQ" ]] || { echo "needs jq: pass its path as the first argument"; exit 1; }
 trap cleanup EXIT
 
 sudo install -d /usr/local/libexec/boxen
-sudo install -m755 "$SMOKESCREEN" "$REPO/egress/boxen-proxy-run" /usr/local/libexec/boxen/
+sudo sh "$REPO/egress/install-mitmproxy.sh" "$REPO/egress/mitmproxy-requirements.txt" \
+  "$REPO"/egress/boxen-mitmproxy/{main,addon,names,policy,uploads}.py || { echo "the proxy didn't install"; exit 1; }
+sudo install -m755 "$REPO/egress/boxen-proxy-run" /usr/local/libexec/boxen/
 sudo install -m755 "$REPO/egress/boxen-egress-ctl" "$CTL"
 command -v jq >/dev/null || sudo install -m755 "$JQ" /usr/local/bin/jq
 grep -q '# boxen-egress-test$' /etc/hosts ||
@@ -73,7 +76,7 @@ cur_gen() { ctl status a | cut -f3; }
 active() { ctl status a | cut -f7; }
 
 section "setup"
-out="$(ctl setup 1.1.1.1,9.9.9.9 "" 2>&1)"; contains "one resolver only: smokescreen takes one" "bad resolver" "$out"
+out="$(ctl setup 1.1.1.1,9.9.9.9 "" 2>&1)"; contains "one resolver only" "bad resolver" "$out"
 ctl setup 1.1.1.1 "" && pass "setup" || fail "setup"
 ctl add a 4750 && pass "add agent a on 4750" || fail "add agent a"
 check "a new agent has no current generation" "none" "$(cur_gen)"
