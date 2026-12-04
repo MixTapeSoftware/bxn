@@ -62,7 +62,7 @@ Options:
   --vm-memory SIZE          Same as --memory
   --vm-cpus N               VM vCPUs (default: 4)
   --ack-env                 Acknowledge .env files in the workspace (skip prompt)
-  --agent NAME              The coding agent: claude, codex, grok, or shell for none
+  --agent NAME              The coding agent: claude, codex, grok, hermes, or shell for none
   --name NAME               Use NAME exactly, instead of AGENT-PROJECT
   --no-tui                  Skip interactive plugin selector, use defaults
                             (also the case without a terminal)
