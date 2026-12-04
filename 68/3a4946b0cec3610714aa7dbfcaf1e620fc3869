@@ -1,0 +1,21 @@
+plugins/50-hermes.sh
+  s_65680940c87011::t_e8e95bc7e170a0 22-23,25-26
+tests/hermes_plugin_test.sh
+  s_65680940c87011::t_bfde9ee576cc61 129-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "683a4946b0cec3610714aa7dbfcaf1e620fc3869",
+  "prompts": {},
+  "sessions": {
+    "s_65680940c87011": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "48860535-de0a-4784-9cf7-ea0a6c2b274c",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
