@@ -126,6 +126,9 @@ rm -f "$H/.fail"
 touch "$H/.broken"
 plugin_install > "$SANDBOX/out" 2>&1 && rc=0 || rc=$?
 assert_eq "a hermes that doesn't start fails the install" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+assert_eq "its command is left behind" "yes" "$([[ -x "$H/.local/bin/hermes" ]] && echo yes || echo no)"
+plugin_is_installed && after=yes || after=no
+assert_eq "but it isn't taken for installed" "no" "$after"
 rm -f "$H/.broken"
 plugin_install > "$SANDBOX/out" 2>&1 && rc=0 || rc=$?
 assert_eq "a later run installs it" "0" "$rc"

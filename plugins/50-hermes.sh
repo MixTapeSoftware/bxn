@@ -19,8 +19,11 @@ PLUGIN_EGRESS_ALLOW="hermes-agent.nousresearch.com hermes-assets.nousresearch.co
 # picks the provider and model, and signs in.
 PLUGIN_LOGIN_COMMAND="hermes setup"
 
+# Installed means it starts: an install that failed partway can leave the
+# command behind, and one that doesn't run should be installed again.
 plugin_is_installed() {
-  incus exec "$CONTAINER_NAME" -- su - "$HOST_USER" -c 'test -x "$HOME/.local/bin/hermes"' &>/dev/null
+  incus exec "$CONTAINER_NAME" -- su - "$HOST_USER" -c \
+    'test -x "$HOME/.local/bin/hermes" && "$HOME/.local/bin/hermes" --version' &>/dev/null
 }
 
 plugin_install() {
