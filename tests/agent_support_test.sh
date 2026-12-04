@@ -43,13 +43,15 @@ assert_absent() {
 dry_run() { bash "$REPO_ROOT/boxen.create" audit --no-tui --vm --no-copy --dry-run "$@"; }
 
 # One agent per container, built into its name.
-for pair in 'claude:Claude Code' 'codex:Codex' 'grok:Grok Build'; do
+for pair in 'claude:Claude Code' 'codex:Codex' 'grok:Grok Build' 'hermes:Hermes Agent'; do
   out="$(dry_run --agent "${pair%%:*}")"
   assert_contains "select ${pair#*:}" "Agent:       ${pair#*:}" "$out"
   assert_contains "${pair#*:} is in the name" "Container:   ${pair%%:*}-audit" "$out"
 done
 out="$(dry_run --claude)"
 assert_contains 'an agent flag chooses it' 'Agent:       Claude Code' "$out"
+out="$(dry_run --hermes)"
+assert_contains 'Hermes has a flag too' 'Agent:       Hermes Agent' "$out"
 out="$(dry_run --agent grokbot)"
 assert_contains 'Grokbot alias' 'Agent:       Grok Build' "$out"
 out="$(dry_run --agent claude --claude)"
@@ -59,7 +61,7 @@ assert_contains 'with no agent chosen it is a shell' 'Agent:       Shell (no age
 assert_contains 'and the name says shell' 'Container:   shell-audit' "$out"
 out="$(dry_run --agent shell)"
 assert_contains '--agent shell chooses none' 'Container:   shell-audit' "$out"
-for agent in 'Claude Code' Codex 'Grok Build'; do
+for agent in 'Claude Code' Codex 'Grok Build' 'Hermes Agent'; do
   assert_absent "$agent isn't in the plugin list" "] $agent" "$out"
 done
 if out="$(dry_run --agent claude --agent codex 2>&1)"; then echo 'FAIL: two agents accepted'; exit 1; fi
