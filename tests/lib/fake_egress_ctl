@@ -7,7 +7,9 @@
 # State under <dir> (fake_incus passes $FAKE_INCUS_STATE/ctl/<container>):
 #   calls.log               one line per call
 #   <agent>/port            from add
-#   <agent>/gens/<n>/{mode,policy,hosts,upload}   upload: gen's upload-* lines
+#   <agent>/gens/<n>/{mode,policy,hosts,upload,secrets}   upload: gen's
+#                           upload-* lines; secrets: its secret lines
+#   <agent>/secret.<NAME>   a value secret-set read from stdin
 #   <agent>/current         generation number, or none
 #   <agent>/listening       optional: what status says instead of yes
 # Knob: FAKE_EGRESS_CTL_FAIL, a regex; a call whose arguments match exits 1.
@@ -27,7 +29,15 @@ case "$1" in
     mkdir -p "$d/$2/gens/$n"
     echo "$3" > "$d/$2/gens/$n/mode"; echo "$4" > "$d/$2/gens/$n/policy"; cat > "$d/$2/gens/$n/in"
     grep -E '^upload-(cap|limit) ' "$d/$2/gens/$n/in" > "$d/$2/gens/$n/upload" || true
-    grep -vE '^upload-(cap|limit) ' "$d/$2/gens/$n/in" > "$d/$2/gens/$n/hosts" || true
+    grep -E '^secret ' "$d/$2/gens/$n/in" > "$d/$2/gens/$n/secrets" || true
+    grep -vE '^(upload-(cap|limit)|secret) ' "$d/$2/gens/$n/in" > "$d/$2/gens/$n/hosts" || true
+    # As the real one: a secret with no stored value is refused.
+    while read -r _ name ph rev hs; do
+      [[ "$ph" =~ ^bxn-secret-[0-9a-f]{40}$ && "$rev" =~ ^[0-9a-f]{16}$ && -n "$hs" ]] ||
+        { echo "boxen-egress-ctl: bad secret line for $name" >&2; rm -rf "${d:?}/$2/gens/$n"; exit 1; }
+      [[ -s "$d/$2/secret.$name" ]] ||
+        { echo "boxen-egress-ctl: no value stored for $2's secret $name" >&2; rm -rf "${d:?}/$2/gens/$n"; exit 1; }
+    done < "$d/$2/gens/$n/secrets"
     # As the real one: upload lines in their form, every other a hostname.
     while IFS= read -r u; do
       [[ "$u" =~ ^upload-cap\ (on|off)$ || "$u" =~ ^upload-limit\ (default|[^\ ]+)\ (off|[1-9][0-9]*)$ ]] ||
@@ -55,6 +65,11 @@ case "$1" in
       "$(cat "$d/$2/listening" 2>/dev/null || echo yes)" "$c"; fi
     ;;
   hosts) c="$(cur "$2")"; [[ "$c" == none ]] || cat "$d/$2/gens/$c/hosts" ;;
+  # NAME host... for the current generation's secrets, as the real one.
+  secrets) c="$(cur "$2")"; [[ "$c" == none ]] || awk '{ printf "%s", $2; for (i = 5; i <= NF; i++) printf " %s", $i; print "" }' "$d/$2/gens/$c/secrets" 2>/dev/null ;;
+  secret-set) mkdir -p "$d/$2"; cat > "$d/$2/secret.$3" ;;
+  secret-rm) rm -f "$d/$2/secret.$3" ;;
+  ca) printf -- '-----BEGIN CERTIFICATE-----\nfake ca for %s\n-----END CERTIFICATE-----\n' "$2" ;;
   # Decision records a test wrote to <agent>/log, as the real ctl prints them.
   # A test makes it fail with <agent>/log-fails.
   log) [[ ! -e "$d/$2/log-fails" ]] || exit 1; cat "$d/$2/log" 2>/dev/null || true ;;

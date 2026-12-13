@@ -392,6 +392,7 @@ class Sandbox:
             src = f.read()
         src = re.sub(r"(?m)^ETC=.*$", f"ETC={self.etc}", src)
         src = re.sub(r"(?m)^UNITS=.*$", f"UNITS={self.units_dir}", src)
+        src = re.sub(r"(?m)^CREDSTORE=.*$", f"CREDSTORE={self.etc}/credstore", src)
         src = src.replace("/run/", os.path.join(root, "run") + "/")
         self.ctl_path = os.path.join(root, "ctl")
         with open(self.ctl_path, "w") as f:

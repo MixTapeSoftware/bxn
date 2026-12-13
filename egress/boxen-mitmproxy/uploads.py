@@ -144,10 +144,11 @@ class UploadWatch:
             return key
         return wildcard_for(lambda k: k in self.allow, host) or host
 
-    def add(self, host: str, port: int, n: int) -> None:
+    def add(self, host: str, port: int, n: int, may_cut: bool = True) -> None:
         """Decides on n more bytes for host: counts them, or, when the cap is
         on and they would take host's count over its limit, counts nothing
-        and raises UploadCut."""
+        and raises UploadCut. may_cut=False counts and logs them whatever the
+        cap, for bytes already on their way that nothing can stop."""
         key, limit = self.limit_for(host)
         if limit == 0:
             return
@@ -170,14 +171,14 @@ class UploadWatch:
         if sent + n <= limit:
             h.count(m, n)
             return
-        if self.cut:
+        if self.cut and may_cut:
             self._report(h, now, host, port, key, name, sent, limit)
             raise UploadCut(host)
         h.count(m, n)
-        self._report(h, now, host, port, key, name, sent + n, limit)
+        self._report(h, now, host, port, key, name, sent + n, limit, cut=False)
 
     def _report(self, h: _Count, now: float, host: str, port: int, key: str, name: str,
-                sent: int, limit: int) -> None:
+                sent: int, limit: int, cut: bool | None = None) -> None:
         """The count's log line, at most once an hour: the host whose write
         crossed the limit, the entry the limit comes from, the count it went
         to, what that count was sent in the hour, the limit and whether the
@@ -187,7 +188,7 @@ class UploadWatch:
         h.quiet = now + SLOTS * 60
         self.log(MESSAGE, level="warning", connect_host=printable(host), connect_port=port,
                  limit_key=printable(key), counted_for=printable(name),
-                 window_bytes=sent, limit_bytes=limit, cut=self.cut)
+                 window_bytes=sent, limit_bytes=limit, cut=self.cut if cut is None else cut)
 
     def _prune(self, now: float, m: int) -> None:
         """Drops counts with nothing in the hour and no log line to hold back."""

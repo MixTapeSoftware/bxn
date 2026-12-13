@@ -804,7 +804,7 @@ Instances created before this keep the default bridge. What changes for new ones
 
 ### Egress Allowlist
 
-`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. Nothing is decrypted: the proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
+`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. The proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. It decrypts nothing, except connections to a host you bind a [placeholder secret](NETWORKING.md#placeholder-secrets) to. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
 
 ```bash
 bxn egress mode my-project enforce      # only listed hosts (restarts it the first time)
@@ -820,9 +820,14 @@ bxn egress upload-limit my-project      # how much it may send a host in an hour
 bxn egress upload-limit my-project github.com 5G   # raise one for this container
 bxn egress upload-cap my-project on     # under enforce, cut an upload past its limit (off: warn only)
 bxn egress log my-project --uploads     # bytes sent to each host, largest first
+gh auth token | bxn egress secret set my-project GH_TOKEN github.com api.github.com
+                                        # $GH_TOKEN holds a placeholder; its proxy sends the token to those hosts only
+bxn egress secret ls my-project         # names and hosts, never values
+bxn egress secret rm my-project GH_TOKEN
 ```
 
 - **Hosts** are hostnames for ports 80 and 443. A leading `*.` matches any subdomain, not the name itself.
+- **Secrets** keep a credential out of the container: it holds a placeholder, and its proxy puts the value into requests to the hosts you name, the only ones it decrypts. The container trusts its proxy's certificate authority for them. See [Placeholder secrets](NETWORKING.md#placeholder-secrets) for what that protects and what it doesn't.
 - **The list** is the approved baseline (`~/.config/boxen/egress-approved-baseline.txt`, AI APIs, package managers, code hosts and registries; copied from [`egress/baseline.txt`](egress/baseline.txt) on first use), your additions for every container (`bxn egress allow --all`, kept in `~/.config/boxen/egress-baseline.txt`), and the container's own hosts. When an update changes the shipped baseline, nothing uses it until `bxn egress refresh` shows you the difference and you approve it.
 - **A narrower list** for sensitive work: `bxn egress rm <container> <host>` takes a host off that container's list even when it comes from the baseline, your additions or a plugin, and `bxn egress allow` puts it back. It removes that exact entry, so a name a remaining wildcard still matches stays reachable; bxn warns and names the wildcard to remove instead. `bxn egress baseline <container> off` leaves out the baseline and your additions, so the container keeps only its plugin hosts and its own. A build needs the baseline, so turn it off once `bxn -c` has finished. `bxn egress ls <container>` shows both, and the hosts removed for it.
 - **New containers** (`bxn -c`) are built on the allowlist (`--egress enforce`; `--egress off` for none). Plugins that take no credentials install first, with the internet open; then the container is locked, and only then do the workspace and the plugins that take credentials go in. A container from a template is locked before its first start, since a template may hold logins or startup services.

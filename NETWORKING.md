@@ -9,12 +9,12 @@ How bxn limits what a container can reach, what that stops and what it doesn't, 
 
 ## What the proxy sees
 
-The proxy never decrypts anything. For each connection it sees:
+The proxy decrypts nothing except connections to a host a [secret](#placeholder-secrets) is bound to. For every other connection it sees:
 
 - the hostname the container asks for, which it checks against the list;
 - for HTTPS, the server name in the TLS handshake, which the client sends in the clear.
 
-It doesn't see the URLs, headers or bodies of HTTPS requests. Plain HTTP requests pass through it whole, but it doesn't log their URLs, headers or bodies.
+It doesn't see the URLs, headers or bodies of those HTTPS requests. Plain HTTP requests pass through it whole, but it doesn't log their URLs, headers or bodies. A container with no secrets has nothing decrypted at all.
 
 ## Tunnels used for another name
 
@@ -42,10 +42,40 @@ The check closes one common gap. Others stay open:
 - **Small secrets fit in any request.** A token is a few dozen characters. It fits in a URL, a header, or a subdomain under an allowed wildcard.
 - **Anything sent to an allowed host.** The allowlist decides where connections go, not what they carry.
 
+## Placeholder secrets
+
+`bxn egress secret set <container> <NAME> <host>...` gives a container a credential it never holds. The value is read from stdin and goes once to the container's egress container, where only root can read it. The container gets `$NAME` set to a placeholder (`bxn-secret-` and 40 hex digits). When a tool sends that placeholder to one of the secret's hosts, the proxy puts the real value in its place.
+
+```bash
+gh auth token | bxn egress secret set my-project GH_TOKEN github.com api.github.com
+bxn egress secret ls my-project          # names and hosts, never values
+bxn egress secret rm my-project GH_TOKEN # open connections through its proxy end
+```
+
+**How it works.** A secret's hosts are the only ones its proxy decrypts. Every other host stays a tunnel it can't read.
+- The container trusts its proxy's own certificate authority. Its key never leaves the egress container. bxn adds the certificate to the container's trust store and sets `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`.
+- On a decrypted connection, the TLS handshake must name the host the tunnel was allowed for, as on every tunnel. Each request must name that host too.
+- The placeholder is swapped in any request header, including inside `Authorization: Basic`, where git and `gh` put a token.
+
+**What it refuses.** These are logged, and `bxn egress log` lists them under WARNINGS as `secret-refused`:
+- the placeholder sent to a decrypted host its secret isn't bound to;
+- the placeholder anywhere in a URL;
+- a secret whose value the egress container doesn't have.
+
+**Changing one.** Setting a secret again keeps its placeholder, so running tools keep working: open connections keep the old value until they close, new ones get the new one. Removing a secret, or taking a host off it, ends the container's open connections through its proxy, so the old value can't go on being used.
+
+**What it doesn't stop.**
+
+- **Anything the credential allows.** The container can't copy the value out, but it can use it, on the secret's hosts, for whatever the credential permits. Give the narrowest token there is: fine-grained, for the repositories the work needs, short-lived where the service allows.
+- **Echoes.** A service that sends the credential back in a response (some token endpoints, some error pages) hands it to the container. The proxy doesn't scrub responses.
+- **Decrypted traffic on the trusted side.** The egress container sees those requests in the clear. It writes no URL, header or body to its log, and it is the side the container can't reach.
+- **Clients that pin certificates or bring their own trust store** fail on a secret's hosts, and only there. The JVM, and Python tools that use `certifi` without honouring `REQUESTS_CA_BUNDLE`, need the certificate at `/usr/local/share/ca-certificates/bxn-egress.crt` added by hand.
+- **The upload watch on a decrypted host** counts each request as it is sent. A request with a declared length that would go over the limit is refused up front. A streamed body of no declared length can't be cut partway, so when the cap is on, the request after it is refused instead.
+
 ## Watching for trouble
 
 - `bxn egress log <container>` lists what the container tried to reach in the last hour (`--since` for longer). When a tunnel was used for another name, a **WARNINGS** section comes first: the allowed host, how often, and what the handshake named.
-- `bxn egress ls` puts a warning on the container's line when that happened in the last hour.
+- `bxn egress ls` puts a warning on the container's line when that happened in the last hour, and when its proxy refused a secret's placeholder.
 - In the status view (`bxn`), the Network tab lists them first, as `name-mismatch`.
 
 A warning means something in the container tried to reach a host it isn't allowed, by going through one it is. Look at what runs in the container and what the agent was asked to do.

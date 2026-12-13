@@ -1,0 +1,211 @@
+#!/bin/bash
+# tests/egress_secret_test.sh
+# `bxn egress secret` (bxn.egress, boxen.egress): placeholder secrets. A
+# value goes only to the egress container, on stdin; the container gets a
+# placeholder and the proxy's certificate authority; a new value widens, a
+# removed secret or host tightens. Runs against the fake `incus` and a
+# stand-in for the ctl inside the egress container
+# (tests/lib/fake_egress_ctl). The proxy's side is in
+# egress/boxen-mitmproxy/test_proxy.py.
+# Run: bash tests/egress_secret_test.sh
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+exec </dev/null
+
+PASS=0
+FAIL=0
+assert_eq() {
+  if [[ "$2" == "$3" ]]; then PASS=$((PASS+1)); echo "  ok  $1"
+  else FAIL=$((FAIL+1)); echo "  FAIL $1"; echo "    expected: $2"; echo "    actual:   $3"; fi
+}
+assert_contains() {
+  if [[ "$3" == *"$2"* ]]; then PASS=$((PASS+1)); echo "  ok  $1"
+  else FAIL=$((FAIL+1)); echo "  FAIL $1"; echo "    expected to contain: $2"; echo "    actual: $3"; fi
+}
+assert_not_contains() {
+  if [[ "$3" != *"$2"* ]]; then PASS=$((PASS+1)); echo "  ok  $1"
+  else FAIL=$((FAIL+1)); echo "  FAIL $1"; echo "    expected not to contain: $2"; echo "    actual: $3"; fi
+}
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir -p "$SANDBOX/bin" "$SANDBOX/repo"
+cp "$SCRIPT_DIR/lib/fake_incus" "$SANDBOX/bin/incus"
+chmod +x "$SANDBOX/bin/incus"
+cp "$REPO_ROOT"/bxn "$REPO_ROOT"/bxn.* "$REPO_ROOT"/boxen.* "$SANDBOX/repo/"
+cp -R "$REPO_ROOT/egress" "$SANDBOX/repo/egress"
+export PATH="$SANDBOX/bin:$PATH"
+export HOME="$SANDBOX/home"
+export BOXEN_NET_SUBNET=10.201.0.1/16
+export BOXEN_UFW_CONF="$SANDBOX/no-ufw.conf"
+export FAKE_EGRESS_CTL="$SCRIPT_DIR/lib/fake_egress_ctl"
+export FAKE_INCUS_STATE="$SANDBOX/state"
+export BOXEN_LOCK_DIR="$FAKE_INCUS_STATE/lock"
+export BOXEN_CONFIG_DIR="$FAKE_INCUS_STATE/config"
+export FAKE_INCUS_VERSION=7.5.1
+mkdir -p "$FAKE_INCUS_STATE"
+
+eg() { bash "$SANDBOX/repo/bxn" egress "$@"; }
+run() { OUT="$(eg "$@" 2>&1)" && RC=0 || RC=$?; }
+# A value on stdin, as a pipe gives it.
+run_in() { local v="$1"; shift; OUT="$(printf '%s\n' "$v" | eg "$@" 2>&1)" && RC=0 || RC=$?; }
+cfg() { cat "$FAKE_INCUS_STATE/instances/$1/config/$2" 2>/dev/null; }
+E=boxen-egress
+CTL="$FAKE_INCUS_STATE/ctl/$E"
+gen_of() { cat "$CTL/$1/current"; }
+ctl_calls() { cat "$CTL/calls.log"; }
+# The last widen or tighten, as bxn asked the ctl.
+last_change() { grep -E '^(widen|tighten) ' "$CTL/calls.log" | tail -1; }
+make_box() {
+  incus launch img "$1" -p default -p boxen-net -d "eth0,ipv4.address=$2" >/dev/null
+  incus config set "$1" user.managed-by=boxen user.boxen.net=isolated
+}
+bash -c 'log(){ :; }; warn(){ :; }; error(){ exit 1; }; source "$1/boxen.net"; ensure_net' _ "$SANDBOX/repo"
+make_box box 10.201.0.50
+eg mode box enforce >/dev/null 2>&1
+eg allow box api.github.com github.com >/dev/null 2>&1
+
+VALUE="ghp_realtokenvalue0123456789abcdefghijkl"
+
+echo "setting a secret"
+gen0="$(gen_of box)"
+run_in "$VALUE" secret set box GH_TOKEN github.com api.github.com
+assert_eq "it succeeds" "0" "$RC"
+assert_contains "it says what the container holds and where the value goes" "\$GH_TOKEN holds a placeholder; its proxy sends the value to github.com, api.github.com only" "$OUT"
+assert_eq "the egress container has the value, from stdin" "$VALUE" "$(cat "$CTL/box/secret.GH_TOKEN")"
+ph="$(cfg box environment.GH_TOKEN)"
+assert_eq "the container holds a placeholder" "yes" "$([[ "$ph" =~ ^bxn-secret-[0-9a-f]{40}$ ]] && echo yes || echo no)"
+assert_contains "the record has the name, placeholder and hosts" "GH_TOKEN:$ph:" "$(cfg box user.boxen.egress.secrets)"
+assert_contains "and both hosts" ":github.com+api.github.com" "$(cfg box user.boxen.egress.secrets)"
+assert_eq "a new generation" "$((gen0 + 1))" "$(gen_of box)"
+assert_contains "whose spec binds it to its hosts" "secret GH_TOKEN $ph " "$(cat "$CTL/box/gens/$(gen_of box)/secrets")"
+assert_contains "a new secret widens: open connections keep running" "widen box $(gen_of box)" "$(last_change)"
+assert_eq "the container trusts the proxy's authority" "/usr/local/share/ca-certificates/bxn-egress.crt" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_contains "it's written into the container" "fake ca for box" "$(cat "$FAKE_INCUS_STATE"/exec-stdin/* 2>/dev/null)"
+assert_contains "and /etc/environment gets the placeholder" "GH_TOKEN=$ph" "$(cat "$FAKE_INCUS_STATE/exec.log")"
+everything="$(cat "$FAKE_INCUS_STATE/exec.log" "$FAKE_INCUS_STATE/calls.log" "$CTL/calls.log" "$FAKE_INCUS_STATE"/instances/*/config/* 2>/dev/null)"
+assert_not_contains "the value is in no command line, config key or log" "$VALUE" "$everything"
+
+echo "a new value"
+gen1="$(gen_of box)"
+run_in "ghp_rotated" secret set box GH_TOKEN github.com api.github.com
+assert_eq "it succeeds" "0" "$RC"
+assert_eq "the placeholder stays, so running tools keep working" "$ph" "$(cfg box environment.GH_TOKEN)"
+assert_eq "the new value is stored" "ghp_rotated" "$(cat "$CTL/box/secret.GH_TOKEN")"
+assert_eq "a new generation" "$((gen1 + 1))" "$(gen_of box)"
+assert_contains "that widens" "widen box" "$(last_change)"
+
+echo "narrowing and removing tighten"
+run_in "ghp_rotated" secret set box GH_TOKEN api.github.com
+assert_contains "a host taken off a secret tightens: open connections end" "tighten box" "$(last_change)"
+run_in "x" secret set box NPM_TOKEN registry.npmjs.org
+assert_not_contains "a host on the baseline gets no warning" "isn't on box's allowlist" "$OUT"
+run_in "x" secret set box API_KEY tokens.example.com
+assert_contains "a host off the allowlist gets one" "tokens.example.com isn't on box's allowlist" "$OUT"
+run secret rm box API_KEY
+run secret ls box
+assert_contains "ls names both, with their hosts" "GH_TOKEN                 api.github.com" "$OUT"
+assert_contains "and the other" "NPM_TOKEN                registry.npmjs.org" "$OUT"
+assert_not_contains "and never a value" "ghp_rotated" "$OUT"
+run secret rm box NPM_TOKEN
+assert_eq "rm succeeds" "0" "$RC"
+assert_contains "it tightens" "tighten box" "$(last_change)"
+assert_eq "its value is gone from the egress container" "no" "$([[ -e "$CTL/box/secret.NPM_TOKEN" ]] && echo yes || echo no)"
+assert_eq "and its placeholder from the container" "" "$(cfg box environment.NPM_TOKEN)"
+assert_eq "the other stays" "$ph" "$(cfg box environment.GH_TOKEN)"
+run secret rm box NPM_TOKEN
+assert_eq "removing it again is fine" "0" "$RC"
+run secret rm box GH_TOKEN
+assert_eq "with none left, the trust setting goes too" "" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_eq "and the record is empty" "" "$(cfg box user.boxen.egress.secrets)"
+
+echo "two changes at once"
+( printf 'a\n' | eg secret set box ONE_TOKEN github.com >/dev/null 2>&1 ) &
+( printf 'b\n' | eg secret set box TWO_TOKEN github.com >/dev/null 2>&1 ) &
+wait
+assert_contains "neither loses the other's binding" "ONE_TOKEN:" "$(cfg box user.boxen.egress.secrets)"
+assert_contains "both are recorded" "TWO_TOKEN:" "$(cfg box user.boxen.egress.secrets)"
+eg secret rm box ONE_TOKEN >/dev/null 2>&1; eg secret rm box TWO_TOKEN >/dev/null 2>&1
+
+echo "the container's own trust settings"
+incus config set box environment.NODE_EXTRA_CA_CERTS=/home/dev/corp-ca.pem
+run_in "v" secret set box TRUST_TOKEN github.com
+assert_eq "a value the container set itself stays" "/home/dev/corp-ca.pem" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_contains "and bxn says what that means" "sets NODE_EXTRA_CA_CERTS itself, so bxn leaves it" "$OUT"
+assert_eq "the other is set" "/etc/ssl/certs/ca-certificates.crt" "$(cfg box environment.REQUESTS_CA_BUNDLE)"
+run secret rm box TRUST_TOKEN
+assert_eq "removing the last secret leaves the container's own" "/home/dev/corp-ca.pem" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_eq "and takes out what bxn set" "" "$(cfg box environment.REQUESTS_CA_BUNDLE)"
+incus config unset box environment.NODE_EXTRA_CA_CERTS
+
+echo "a record that can't be read"
+run_in "v" secret set box KEEP_TOKEN github.com
+gen_before="$(gen_of box)"
+ph_keep="$(cfg box environment.KEEP_TOKEN)"
+FAKE_INCUS_FAIL_CALL='user\.boxen\.egress\.secrets$' run refresh box
+assert_eq "a refresh fails rather than dropping the secrets" "1" "$RC"
+assert_eq "no generation without them" "$gen_before" "$(gen_of box)"
+assert_eq "the placeholder stays in the container" "$ph_keep" "$(cfg box environment.KEEP_TOKEN)"
+FAKE_INCUS_FAIL_CALL='user\.boxen\.egress\.secrets$' run_in "v" secret set box OTHER_TOKEN github.com
+assert_contains "set says it couldn't read them" "Could not read box's secrets; nothing changed" "$OUT"
+eg secret rm box KEEP_TOKEN >/dev/null 2>&1
+
+echo "a failure partway through writing the container's side"
+# The placeholder goes into the Incus environment first; if writing
+# /etc/environment then fails, the name must still be recorded as bxn's, or
+# a later rm never unsets it.
+FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run_in "v" secret set box HALF_TOKEN github.com
+assert_eq "the write fails" "1" "$RC"
+assert_eq "the placeholder went into the Incus environment before it failed" "yes" "$([[ "$(cfg box environment.HALF_TOKEN)" =~ ^bxn-secret- ]] && echo yes || echo no)"
+assert_contains "and is recorded as bxn's" "HALF_TOKEN" "$(cfg box user.boxen.egress.secret-env)"
+run secret rm box HALF_TOKEN
+assert_eq "a later rm still takes its placeholder out" "" "$(cfg box environment.HALF_TOKEN)"
+
+echo "a set cut short after its record"
+# The value is stored and the record written, but the converge never ran:
+# the next refresh applies it, placeholder and all.
+printf 'late\n' | bash "$FAKE_EGRESS_CTL" "$CTL" secret-set box LATE_TOKEN >/dev/null
+late_ph="bxn-secret-$(printf 'c%.0s' $(seq 1 40))"
+incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets)${late_ph:+,}LATE_TOKEN:$late_ph:0123456789abcdef:github.com"
+incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets | sed 's/^,//')"
+run refresh box
+assert_eq "refresh finishes it" "0" "$RC"
+assert_contains "its generation binds it" "secret LATE_TOKEN $late_ph " "$(cat "$CTL/box/gens/$(gen_of box)/secrets")"
+assert_eq "and the container gets its placeholder" "$late_ph" "$(cfg box environment.LATE_TOKEN)"
+eg secret rm box LATE_TOKEN >/dev/null 2>&1
+
+echo "refusals"
+run_in "v" secret set box lower_case github.com
+assert_contains "a name that isn't an environment variable's" "Not a secret name bxn accepts" "$OUT"
+run_in "v" secret set box TOKEN '*.github.com'
+assert_contains "a wildcard host" "not a wildcard" "$OUT"
+run_in "" secret set box TOKEN github.com
+assert_contains "an empty value" "No value given" "$OUT"
+run secret set box TOKEN
+assert_eq "no host" "1" "$RC"
+make_box open 10.201.0.51
+run_in "v" secret set open TOKEN github.com
+assert_contains "a container with no allowlist" "has no allowlist" "$OUT"
+incus config unset "$E" user.boxen.egress.secrets-supported
+run_in "v" secret set box TOKEN github.com
+assert_contains "an egress container whose build has no secrets" "runs an older proxy build, without secrets" "$OUT"
+incus config set "$E" user.boxen.egress.secrets-supported=1
+incus stop box >/dev/null
+run_in "v" secret set box TOKEN github.com
+assert_contains "a stopped container" "isn't running" "$OUT"
+incus start box >/dev/null
+
+echo "a value the egress container lost"
+run_in "v" secret set box TOKEN github.com
+rm "$CTL/box/secret.TOKEN"
+incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets | sed 's/:[0-9a-f]\{16\}:/:0123456789abcdef:/')"
+run refresh box
+assert_eq "a generation can't be made without it" "1" "$RC"
+assert_contains "and the ctl says why" "no value stored for box's secret TOKEN" "$OUT"
+
+echo ""
+echo "passed: $PASS  failed: $FAIL"
+[[ "$FAIL" == 0 ]]
