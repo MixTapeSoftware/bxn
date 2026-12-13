@@ -280,7 +280,7 @@ boxen_lock() {
       rm -rf "$BOXEN_LOCK_DIR"
       continue
     fi
-    # Creating an egress container builds smokescreen under the lock.
+    # Creating an egress container installs its proxy under the lock.
     (( waited++ < 900 )) ||
       error "Another bxn command has held $BOXEN_LOCK_DIR for 15 minutes. If none is running, remove it."
     sleep 1

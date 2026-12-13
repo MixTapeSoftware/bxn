@@ -1,11 +1,14 @@
 #!/bin/bash
 # egress/boxen-proxy-run
-# Starts one smokescreen generation for an agent, inside an egress container
-# (bxn's build of it: egress/boxen-smokescreen).
-# smokescreen with no allowlist allows everything, so this refuses unless the
-# generation's config and allowlist exist and the allowlist's default policy
-# matches the generation's mode. It execs smokescreen, so smokescreen's parent
-# stays systemd (PID 1), which its einhorn socket handoff checks.
+# Starts one proxy generation for an agent, inside an egress container: bxn's
+# addon on mitmproxy (egress/boxen-mitmproxy), from the build that
+# /usr/local/libexec/boxen/mitmproxy links to (egress/install-mitmproxy.sh).
+# The link is resolved once, here, so the generation runs from one build for
+# its whole life even when an update moves the link.
+# This refuses unless the generation's config and allowlist exist and the
+# allowlist's default policy matches the generation's mode. It execs the
+# proxy, so the proxy's parent stays systemd (PID 1) and it inherits the
+# agent's socket.
 #
 # With BOXEN_PROBE_PORT set, it runs a check copy on that loopback port
 # instead of the agent's shared socket.
@@ -25,7 +28,7 @@ case "$mode" in
   off) [[ "$action" == "open" ]] ;;
   *) false ;;
 esac || refuse "default action '$action' doesn't match mode '$mode'"
-# The TLS name check (egress/boxen-smokescreen) follows the mode: enforce
+# The TLS name check (egress/boxen-mitmproxy/names.py) follows the mode: enforce
 # closes a tunnel used for another name, report logs it, off skips the check.
 export BOXEN_TLS_NAME_CHECK="$mode"
 # The upload watch counts what each host is sent against the generation's
@@ -41,13 +44,18 @@ if [[ -n "${BOXEN_PROBE_PORT:-}" ]]; then
   unset EINHORN_MASTER_PID EINHORN_FD_COUNT EINHORN_FD_0 EINHORN_SOCK_PATH
   args+=(--listen-ip 127.0.0.1 --listen-port "$BOXEN_PROBE_PORT")
 fi
-# smokescreen's error text can quote the request or the upstream's reply, and
-# the journal must never hold URLs, headers or bodies. Its logs go through a
-# filter that drops that text. The filter runs as smokescreen's child; ctl
-# signals draining generations with --kill-whom=main so it outlives them.
+build="$(readlink -e /usr/local/libexec/boxen/mitmproxy)" || refuse "no proxy build installed"
+[[ -x "$build/venv/bin/python" && -f "$build/app/main.py" ]] || refuse "the proxy build at $build is incomplete"
+# The journal must never hold URLs, headers or bodies. The proxy writes only
+# records of its own, but anything else that reaches stderr (a traceback, a
+# library's warning) goes through a filter that keeps JSON records and drops
+# any other text. The filter runs as the proxy's child; ctl signals draining
+# generations with --kill-whom=main so it outlives them.
 exec 2> >(exec jq -R -c --unbuffered '
   (fromjson? // {msg: "unparsed log line"})
   | del(.error)
   | if (.msg | type) == "string" and (.msg | startswith("An unexpected error occurred"))
     then .msg = "An unexpected error occurred" else . end' >&2)
-exec /usr/local/libexec/boxen/smokescreen "${args[@]}"
+# -I: no PYTHON* variables, user site or working directory on the path.
+# -B: no bytecode written; the build compiled it.
+exec "$build/venv/bin/python" -I -B "$build/app/main.py" "${args[@]}"
