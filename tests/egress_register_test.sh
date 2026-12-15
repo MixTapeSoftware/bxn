@@ -51,7 +51,7 @@ eg() { bash "$SANDBOX/repo/bxn" egress "$@"; }
 run() { OUT="$(eg "$@" 2>&1)" && RC=0 || RC=$?; }
 cfg() { cat "$FAKE_INCUS_STATE/instances/$1/config/$2" 2>/dev/null; }
 status() { cat "$FAKE_INCUS_STATE/instances/$1/status"; }
-E=boxen-egress
+E=bxn-egress
 gen_of() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/current"; }
 gen_file() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/gens/$(gen_of "$1")/$2"; }
 calls_since() { tail -n +"$(( $1 + 1 ))" "$FAKE_INCUS_STATE/calls.log"; }
@@ -174,13 +174,30 @@ assert_eq "refresh recreates a missing egress container" "0" "$RC"
 assert_eq "with a's proxy" "$a_port" "$(ctl_port a)"
 
 echo "a container that only has an egress container's name"
-make_box boxen-egress-x 10.201.0.80
+make_box bxn-egress-x 10.201.0.80
 make_box c 10.201.0.81
 run mode c enforce --egress-container x
 assert_eq "it isn't used" "1" "$RC"
-assert_contains "it says why" "boxen-egress-x exists but isn't an egress container bxn made" "$OUT"
-assert_eq "it isn't set up" "" "$(cfg boxen-egress-x user.boxen.egress.ready)"
-assert_eq "no proxy runs in it" "no" "$([[ -d "$FAKE_INCUS_STATE/ctl/boxen-egress-x" ]] && echo yes || echo no)"
+assert_contains "it says why" "bxn-egress-x exists but isn't an egress container bxn made" "$OUT"
+assert_eq "it isn't set up" "" "$(cfg bxn-egress-x user.boxen.egress.ready)"
+assert_eq "no proxy runs in it" "no" "$([[ -d "$FAKE_INCUS_STATE/ctl/bxn-egress-x" ]] && echo yes || echo no)"
+
+echo "an egress container from before the name was bxn-egress"
+make_box old 10.201.0.85
+make_box older 10.201.0.86
+bash -c 'log(){ :; }; warn(){ :; }; error(){ echo "$*" >&2; exit 1; }; SCRIPT_DIR="$1"; source "$1/boxen.net"; source "$1/boxen.egress"
+  ensure_net; egress_ensure boxen-egress; egress_register old boxen-egress; egress_ensure boxen-egress-x; egress_register older boxen-egress-x' _ "$SANDBOX/repo" >/dev/null
+run mode old enforce
+assert_eq "its container can still be locked" "0" "$RC"
+assert_eq "and stays on it" "boxen-egress" "$(cfg old user.boxen.egress.container)"
+run mode older enforce --egress-container x
+assert_eq "naming its group is accepted" "0" "$RC"
+assert_eq "and it stays there too" "boxen-egress-x" "$(cfg older user.boxen.egress.container)"
+run mode old enforce --egress-container x
+assert_eq "another group is refused" "1" "$RC"
+assert_contains "saying which it uses" "old already uses boxen-egress. Moving it isn't supported yet" "$OUT"
+run mode old enforce --egress-container Bad_Name
+assert_eq "so is a bad name" "1" "$RC"
 
 echo "an address that can't be had"
 make_box d 10.201.0.90

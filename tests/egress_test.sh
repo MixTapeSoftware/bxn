@@ -63,8 +63,8 @@ agent() { incus launch img "$1" -p default -d "eth0,ipv4.address=$2" >/dev/null;
 
 echo "names and hostnames"
 fresh
-assert_eq "the default egress container" "boxen-egress" "$(eg 'egress_name')"
-assert_eq "a named one" "boxen-egress-eogva" "$(eg 'egress_name eogva')"
+assert_eq "the default egress container" "bxn-egress" "$(eg 'egress_name')"
+assert_eq "a named one" "bxn-egress-eogva" "$(eg 'egress_name eogva')"
 assert_contains "a bad name is refused" "Invalid egress container name" "$(eg 'egress_name "Bad_Name"' 2>&1 || true)"
 assert_eq "hosts are lowercased, trailing dot dropped" "docs.rs" "$(eg 'egress_host Docs.RS.')"
 assert_eq "a leading wildcard is kept" "*.example.com" "$(eg 'egress_host "*.example.com"')"
@@ -193,12 +193,12 @@ assert_eq "the addon's tests aren't part of it" "$v" "$(eg "SCRIPT_DIR='$SANDBOX
 
 echo "the egress container"
 fresh
-eg 'ensure_net; egress_ensure boxen-egress' 2>/dev/null
-e=boxen-egress
+eg 'ensure_net; egress_ensure bxn-egress' 2>/dev/null
+e=bxn-egress
 assert_eq "it's created" "yes" "$([[ -d "$FAKE_INCUS_STATE/instances/$e" ]] && echo yes || echo no)"
 assert_eq "it's on the isolated network" "default boxen-net" "$(tr '\n' ' ' < "$FAKE_INCUS_STATE/instances/$e/profiles" | sed 's/ $//')"
 assert_eq "it has an assigned address" "10.201.0.10" "$(cfg $e devices.eth0.ipv4.address)"
-assert_eq "it uses its own rules" "boxen-egress" "$(cfg $e devices.eth0.security.acls)"
+assert_eq "it uses its own rules" "bxn-egress" "$(cfg $e devices.eth0.security.acls)"
 assert_eq "outbound defaults to reject" "reject" "$(cfg $e devices.eth0.security.acls.default.egress.action)"
 assert_eq "inbound defaults to drop" "drop" "$(cfg $e devices.eth0.security.acls.default.ingress.action)"
 assert_eq "its rules come with incus init, not a later step" "0" "$(grep -c "^config device set $e " "$FAKE_INCUS_STATE/calls.log" || true)"
@@ -220,26 +220,26 @@ assert_contains "out: private ranges rejected, the bridge included" "destination
 assert_contains "out: the web" "destination_port: 80,443" "$acl"
 assert_contains "out: DNS to the resolvers only" "destination: 9.9.9.9/32" "$acl"
 assert_contains "in: nothing before any agent" "ingress: []" "$acl"
-eg 'egress_ensure boxen-egress' 2>/dev/null
+eg 'egress_ensure bxn-egress' 2>/dev/null
 assert_eq "a second run doesn't set it up again" "1" "$(ctl_calls $e | grep -c '^setup')"
-assert_contains "a named group gets its own" "boxen-egress-eogva" "$(eg 'egress_name eogva')"
+assert_contains "a named group gets its own" "bxn-egress-eogva" "$(eg 'egress_name eogva')"
 
 echo "agents"
 agent box 10.201.0.20
 agent two 10.201.0.21
-eg 'egress_register box boxen-egress; egress_register two boxen-egress' 2>/dev/null
+eg 'egress_register box bxn-egress; egress_register two bxn-egress' 2>/dev/null
 assert_eq "the first agent's port" "10000" "$(cfg box user.boxen.egress.port)"
 assert_eq "the next agent's port" "10001" "$(cfg two user.boxen.egress.port)"
-assert_eq "the agent records its egress container" "boxen-egress" "$(cfg box user.boxen.egress.container)"
+assert_eq "the agent records its egress container" "bxn-egress" "$(cfg box user.boxen.egress.container)"
 assert_contains "its proxy is added" "add box 10000" "$(ctl_calls $e)"
 acl="$(cat "$FAKE_INCUS_STATE/acls/$e")"
 assert_contains "in: box, from its address, to its port only" "source: 10.201.0.20/32
   destination_port: \"10000\"" "$acl"
 assert_contains "in: two, to its own port" "source: 10.201.0.21/32
   destination_port: \"10001\"" "$acl"
-eg 'egress_register box boxen-egress' 2>/dev/null
+eg 'egress_register box bxn-egress' 2>/dev/null
 assert_eq "registering again keeps the port" "10000" "$(cfg box user.boxen.egress.port)"
-assert_contains "an agent can't move by registering" "already uses boxen-egress" "$(eg 'egress_register box boxen-egress-other' 2>&1 || true)"
+assert_contains "an agent can't move by registering" "already uses bxn-egress" "$(eg 'egress_register box bxn-egress-other' 2>&1 || true)"
 
 echo "applying policies"
 apply() { eg "egress_apply box ${1:-}" 2>/dev/null; }
@@ -286,24 +286,24 @@ incus config set box user.boxen.egress.upload-cap= "user.boxen.egress.upload-lim
 apply >/dev/null
 
 echo "updating the proxy"
-assert_eq "a current egress container isn't out of date" "no" "$(eg 'egress_outdated boxen-egress && echo yes || echo no')"
-assert_eq "or rebuilt" "" "$(eg 'egress_update boxen-egress' 2>&1)"
+assert_eq "a current egress container isn't out of date" "no" "$(eg 'egress_outdated bxn-egress && echo yes || echo no')"
+assert_eq "or rebuilt" "" "$(eg 'egress_update bxn-egress' 2>&1)"
 apply >/dev/null
 incus config set $e user.boxen.egress.version=0123456789abcdef
 # As left by an older bxn: the policy applied with the old build.
 assert_eq "applied under the old build" "widened" "$(apply)"
-assert_eq "it's out of date" "yes" "$(eg 'egress_outdated boxen-egress && echo yes || echo no')"
+assert_eq "it's out of date" "yes" "$(eg 'egress_outdated bxn-egress && echo yes || echo no')"
 active="$(cfg box user.boxen.egress.active)"
 current="$(cat "$FAKE_INCUS_STATE/ctl/$e/box/current")"
-FAKE_INCUS_FAIL_EXEC='install-mitmproxy' eg 'egress_ensure boxen-egress; echo carried on' > "$SANDBOX/update-failure.out" 2>&1
-assert_contains "a failed update says how to retry" "Could not update the proxy in boxen-egress; its proxies keep serving as before. Retry: bxn egress refresh --all" "$(cat "$SANDBOX/update-failure.out")"
+FAKE_INCUS_FAIL_EXEC='install-mitmproxy' eg 'egress_ensure bxn-egress; echo carried on' > "$SANDBOX/update-failure.out" 2>&1
+assert_contains "a failed update says how to retry" "Could not update the proxy in bxn-egress; its proxies keep serving as before. Retry: bxn egress refresh --all" "$(cat "$SANDBOX/update-failure.out")"
 assert_contains "and egress_ensure carries on" "carried on" "$(cat "$SANDBOX/update-failure.out")"
 assert_eq "a failed update keeps the old version" "0123456789abcdef" "$(cfg $e user.boxen.egress.version)"
 assert_eq "and the agent's generation" "$current" "$(cat "$FAKE_INCUS_STATE/ctl/$e/box/current")"
 assert_eq "and nothing new to apply" "unchanged" "$(apply)"
 n="$(ctl_calls $e | grep -c '^setup' || true)"
-eg 'egress_ensure boxen-egress' > "$SANDBOX/update.out" 2>&1
-assert_contains "an update reinstalls the proxy" "Updating the proxy in boxen-egress" "$(cat "$SANDBOX/update.out")"
+eg 'egress_ensure bxn-egress' > "$SANDBOX/update.out" 2>&1
+assert_contains "an update reinstalls the proxy" "Updating the proxy in bxn-egress" "$(cat "$SANDBOX/update.out")"
 assert_contains "and names the next step" "bxn egress refresh --all" "$(cat "$SANDBOX/update.out")"
 assert_eq "it sets up the shared units again" "$((n + 1))" "$(ctl_calls $e | grep -c '^setup')"
 assert_eq "it records the new version" "$(eg 'egress_proxy_version')" "$(cfg $e user.boxen.egress.version)"
@@ -314,17 +314,17 @@ assert_eq "and then nothing changes" "unchanged" "$(apply)"
 echo "forgetting an agent"
 # Its own rule set, as egress_nic_restrict leaves it.
 incus network acl create boxen-a-box 2>/dev/null || true
-eg 'egress_forget box boxen-egress' 2>/dev/null
+eg 'egress_forget box bxn-egress' 2>/dev/null
 assert_eq "a container that still exists keeps its rule set" "yes" "$([[ -f "$FAKE_INCUS_STATE/acls/boxen-a-box" ]] && echo yes || echo no)"
 incus delete --force box
-eg 'egress_forget box boxen-egress' 2>/dev/null
+eg 'egress_forget box bxn-egress' 2>/dev/null
 assert_contains "its proxy is removed" "remove box" "$(ctl_calls $e)"
 assert_eq "and its own rule set is deleted" "no" "$([[ -f "$FAKE_INCUS_STATE/acls/boxen-a-box" ]] && echo yes || echo no)"
 acl="$(cat "$FAKE_INCUS_STATE/acls/$e")"
 assert_not_contains "its rule is gone" "10.201.0.20/32" "$acl"
 assert_contains "the other agent's stays" "10.201.0.21/32" "$acl"
 agent three 10.201.0.22
-eg 'egress_register three boxen-egress' 2>/dev/null
+eg 'egress_register three bxn-egress' 2>/dev/null
 assert_eq "a deleted agent's port isn't reused" "10002" "$(cfg three user.boxen.egress.port)"
 
 echo ""

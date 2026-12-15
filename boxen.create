@@ -69,7 +69,7 @@ Options:
   --insecure-network        Use the default bridge: no isolation from other
                             instances or the host (also BOXEN_INSECURE_NETWORK=1)
   --egress MODE             Internet allowlist: enforce (default), report or off
-  --egress-container NAME   Run this container's proxy in boxen-egress-NAME
+  --egress-container NAME   Run this container's proxy in bxn-egress-NAME
   --plugins SOURCE          Take the optional plugins from a GitHub repository
                             (owner/repo[#ref]), a git URL, or a directory, in
                             place of ours; the agents stay. "builtin" is ours

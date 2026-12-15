@@ -50,7 +50,7 @@ eg() { bash "$SANDBOX/repo/bxn" egress "$@"; }
 run() { OUT="$(eg "$@" 2>&1)" && RC=0 || RC=$?; }
 cfg() { cat "$FAKE_INCUS_STATE/instances/$1/config/$2" 2>/dev/null; }
 status() { cat "$FAKE_INCUS_STATE/instances/$1/status"; }
-E=boxen-egress
+E=bxn-egress
 gen_of() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/current"; }
 gen_file() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/gens/$(gen_of "$1")/$2"; }
 calls_since() { tail -n +"$(( $1 + 1 ))" "$FAKE_INCUS_STATE/calls.log"; }
@@ -217,7 +217,7 @@ mv "$SANDBOX/bin/incus" "$SANDBOX/bin/incus.real"
 cat > "$SANDBOX/bin/incus" <<'W'
 #!/usr/bin/env bash
 out="$("$(dirname "$0")/incus.real" "$@")"; rc=$?
-if [[ "$*" == "config get boxen-egress user.boxen.egress.container" && -f "$FAKE_INCUS_STATE/hook" ]]; then
+if [[ "$*" == "config get bxn-egress user.boxen.egress.container" && -f "$FAKE_INCUS_STATE/hook" ]]; then
   rm -f "$FAKE_INCUS_STATE/hook"
   bash "$HOOK_BXN" egress mode box2 enforce </dev/null >"$FAKE_INCUS_STATE/hook.out" 2>&1
 fi

@@ -8,7 +8,10 @@
 # Sourced after boxen.net. Defines functions only; uses log, warn and error.
 # Changes to shared state run under boxen_lock.
 
-BOXEN_EGRESS_DEFAULT="boxen-egress"
+BOXEN_EGRESS_DEFAULT="bxn-egress"
+# The name before it was bxn-egress. Containers keep the egress container they
+# were made with, so hosts still have ones named this.
+BOXEN_EGRESS_OLD_DEFAULT="boxen-egress"
 BOXEN_EGRESS_IMAGE="${BOXEN_EGRESS_IMAGE:-images:debian/13}"
 BOXEN_EGRESS_CTL="/usr/local/sbin/boxen-egress-ctl"
 BOXEN_EGRESS_LIB="/usr/local/libexec/boxen"
@@ -23,7 +26,7 @@ EGRESS_UPLOAD_USER="$BOXEN_CONFIG_DIR/egress-upload-limits.txt"
 # shellcheck source=boxen.build
 source "$SCRIPT_DIR/boxen.build"
 
-# The egress container for a group: the default one, or boxen-egress-<group>.
+# The egress container for a group: the default one, or bxn-egress-<group>.
 # Usage: egress_name [<group>]
 egress_name() {
   local group="${1:-}"
@@ -31,6 +34,15 @@ egress_name() {
   [[ "$group" =~ ^[a-z][a-z0-9-]{0,40}$ && "$group" != *- ]] ||
     error "Invalid egress container name: $group (lowercase letters, digits and hyphens, up to 41 characters, starting with a letter)"
   echo "$BOXEN_EGRESS_DEFAULT-$group"
+}
+
+# Whether an egress container is the named group's, under the current name or
+# the old one.
+# Usage: egress_is_group <egress> <group>
+egress_is_group() {
+  local name
+  name="$(egress_name "$2")" || exit 1
+  [[ "$1" == "$name" || "$1" == "$BOXEN_EGRESS_OLD_DEFAULT${name#"$BOXEN_EGRESS_DEFAULT"}" ]]
 }
 
 # Hostnames bxn accepts, once lowercased with any trailing dot removed:

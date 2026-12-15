@@ -185,7 +185,7 @@ Options:
   --no-copy                 Start with an empty workspace instead of copying the host directory
   --insecure-network        Use the default bridge: no isolation from other instances or the host
   --egress MODE             Internet allowlist: enforce (default), report or off
-  --egress-container NAME   Run the container's proxy in boxen-egress-NAME
+  --egress-container NAME   Run the container's proxy in bxn-egress-NAME
   --plugins SOURCE          Take the optional plugins from a GitHub repository
                             (owner/repo[#ref]), a git URL, or a directory, in
                             place of ours; the agents stay. "builtin" is ours
@@ -817,7 +817,7 @@ Instances created before this keep the default bridge. What changes for new ones
 
 ### Egress Allowlist
 
-`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. Nothing is decrypted: the proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
+`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`bxn-egress`), and its network card lets it reach nothing but that proxy. Nothing is decrypted: the proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
 
 ```bash
 bxn egress mode my-project enforce      # only listed hosts (restarts it the first time)
@@ -846,7 +846,8 @@ bxn egress log my-project --uploads     # bytes sent to each host, largest first
 - **Tunnels used for another name** (a connection opened for an allowed host whose TLS handshake names a different one) are closed under `enforce` and let through under `report`, and logged either way. `bxn egress log` lists them first, under WARNINGS; `bxn egress ls` and the Network tab flag them too. See [Tunnels used for another name](NETWORKING.md#tunnels-used-for-another-name).
 - **Large uploads** to one host (by default over 250M in an hour, or 2G for agents' APIs, code hosts and registries) are logged; the names under one wildcard share a count (a name with its own limit keeps its own), so spreading an upload over them doesn't multiply the limit. `bxn egress log` lists them under WARNINGS, with how to raise that host's limit; `bxn egress ls` and the Network tab flag them too. With `bxn egress upload-cap <container> on` under `enforce`, the upload is cut instead. Limits come from [`egress/upload-limits.txt`](egress/upload-limits.txt), then `~/.config/boxen/egress-upload-limits.txt`, then the container's own. This is an alarm for bulk uploads, such as a whole repository, not a guard against leaks: a small secret passes. See [Upload warnings](NETWORKING.md#upload-warnings).
 - **Proxy updates**: when an update to bxn changes the proxy, `bxn egress refresh --all` rebuilds it in each egress container and moves every container to it, keeping open connections. `bxn egress ls` and `bxn doctor` say when one is out of date.
-- **Separate egress containers** (`--egress-container <name>` on `bxn egress mode`, making `boxen-egress-<name>`) keep groups of containers, such as different clients' work, from reaching each other's proxies. Each egress container is one security boundary.
+- **Separate egress containers** (`--egress-container <name>` on `bxn egress mode`, making `bxn-egress-<name>`) keep groups of containers, such as different clients' work, from reaching each other's proxies. Each egress container is one security boundary.
+- **The old name**: egress containers used to be called `boxen-egress`. A container made then keeps using that one, and `bxn egress` manages it as before; new containers use `bxn-egress`, so a host can have both until the older containers are gone.
 
 What an allowlist doesn't stop: data sent to an allowed host (a gist, a package upload), and some of what is reachable through an allowed shared front end such as a CDN. Hosts in the baseline that accept uploads from anyone with an account are marked `upload:` in the file. [NETWORKING.md](NETWORKING.md#what-remains) has the details.
 
