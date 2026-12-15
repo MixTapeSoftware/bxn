@@ -1,0 +1,45 @@
+boxen.create
+  s_c690a6de962397::t_d9eb3af88f0e9d 72
+tests/doctor_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 82,173,176-177,179,182,185-186,189,191,202-205,207,210,212,214,216,221-222,224-225,227,229,232
+boxen.egress
+  s_c690a6de962397::t_d9eb3af88f0e9d 11-14,29,39-45
+  s_c690a6de962397::t_9c87074fe69a23 46-47
+bxn.egress
+  s_c690a6de962397::t_d9eb3af88f0e9d 145
+tests/egress_failures_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 53,220
+tests/egress_init_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 118,134,150,163,212-213,223,233
+README.md
+  s_c690a6de962397::t_d9eb3af88f0e9d 188,820,849-850
+tests/egress_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 66-67,196-197,201,223,225,230,233,240,242,289-290,295,298-299,305-306,317,320,327
+tests/update_all_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 177,180-183,187,189-190,195,197-198,204,207-208,213,216,222,228,230-231,234-235,237-238,242-243,245,249
+tests/egress_tui_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 90,97,101,104,134
+tests/egress_register_test.sh
+  s_c690a6de962397::t_f001bffab4abeb 188-189
+  s_c690a6de962397::t_d9eb3af88f0e9d 54,177,181-187,190-200
+bxn.doctor
+  s_c690a6de962397::t_d9eb3af88f0e9d 405
+tests/egress_cli_test.sh
+  s_c690a6de962397::t_d9eb3af88f0e9d 54,318,426,432,493,502
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "17cb4810befe24ce43cbcd7c6c974c03f7305857",
+  "prompts": {},
+  "sessions": {
+    "s_c690a6de962397": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fbd98a45-e37a-4a36-80f5-09f15aeec0b7",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
