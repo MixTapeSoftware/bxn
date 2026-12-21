@@ -1,6 +1,6 @@
 # Boxen
 
-Boxen builds robust, isolated development environments on [Incus](https://linuxcontainers.org/incus/): full machines to work in yourself, alongside sealed environments for coding agents such as Claude Code, Codex and Grok Build.
+Boxen builds robust, isolated development environments on [Incus](https://linuxcontainers.org/incus/): full machines to work in yourself, alongside sealed environments for coding agents such as Claude Code, Codex, Grok Build and Hermes Agent.
 
 Why Incus? Incus is the Linux Containers project's community fork of LXD, and its containers are built on LXC. These are open-source, battle-tested projects that have run production workloads for over a decade, and Boxen stands on their shoulders. Incus makes system containers. A Docker container usually runs a single process, but an Incus container boots a whole Linux system with systemd and its services, and it can run Docker itself. That makes it more fully featured than a Docker container: it's a development machine, not a wrapper around one program.
 
@@ -43,6 +43,8 @@ Why shell scripts? They introduce no dependencies, are ergonomic enough for simp
 - `~/.local/bin` in your `PATH`
 - `jq` — only for `bxn status` (preinstalled on macOS 15+; `sudo apt install jq` on Ubuntu)
 
+> **Note:** Most of the work on Boxen so far has gone into Linux. macOS is supported but not well tested, so expect rough edges there, and please report what you find.
+
 ## Install
 
 ```bash
@@ -83,7 +85,7 @@ To pull a new version into Claude Code, refresh the marketplace, then the plugin
 # current directory in /workspace and one coding agent. It's named
 # AGENT-PROJECT, here claude-my-project.
 bxn -c my-project --agent claude
-# Or: --agent codex, --agent grok, or --agent shell for none
+# Or: --agent codex, --agent grok, --agent hermes, or --agent shell for none
 
 # Open a shell: the project alone finds it
 bxn my-project
@@ -176,14 +178,14 @@ Options:
                             incus-init/NAME is a template, as --from NAME
   -t, --template            Save container as a reusable local template (empty workspace)
   --<plugin>                Pre-select a plugin (e.g. --1pass, --gh-token)
-  --agent NAME              The coding agent: claude, codex, grok, or shell for none
+  --agent NAME              The coding agent: claude, codex, grok, hermes, or shell for none
   --name NAME               Use NAME exactly, instead of AGENT-PROJECT
   --vm                      Provision a KVM virtual machine (the default)
   --container               Provision a system container instead of a VM
   --no-copy                 Start with an empty workspace instead of copying the host directory
   --insecure-network        Use the default bridge: no isolation from other instances or the host
   --egress MODE             Internet allowlist: enforce (default), report or off
-  --egress-container NAME   Run the container's proxy in boxen-egress-NAME
+  --egress-container NAME   Run the container's proxy in bxn-egress-NAME
   --plugins SOURCE          Take the optional plugins from a GitHub repository
                             (owner/repo[#ref]), a git URL, or a directory, in
                             place of ours; the agents stay. "builtin" is ours
@@ -277,6 +279,7 @@ given.
 | Claude Code | `--agent claude` or `--claude` | `claude` |
 | Codex | `--agent codex` or `--codex` | `codex` |
 | [Grok Build](https://docs.x.ai/build/overview) | `--agent grok`, `--grok`, or `--grokbot` | `grok` |
+| [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `--agent hermes` or `--hermes` | `hermes` |
 
 Here, the `grokbot` alias selects xAI's local **Grok Build** coding CLI. xAI's
 cloud **Grok Bot** service is a separate product and is not installed in Incus.
@@ -288,6 +291,15 @@ are provisioned from the host, and agent executables are installed for the insta
 completion summary prints launch commands for each selected agent that installed
 successfully. Sign in inside the instance using the agent's own login flow; for
 headless Grok login, run `bxn project-grok 'grok login --device-auth'`.
+
+Hermes Agent's installer runs without its setup wizard, which needs a terminal.
+The build ends by saying how to run it: `bxn <container> hermes setup` picks the
+provider and model and signs in. Under an [egress allowlist](#egress-allowlist),
+the container may reach Nous Portal (`portal.nousresearch.com`,
+`inference-api.nousresearch.com`) and Hermes's documentation and download
+mirror; OpenAI's and Anthropic's hosts are in the baseline, and any other
+provider needs a `bxn egress allow`. The build leaves out Hermes's browser and
+its computer-use driver; `hermes pm install chromium` adds the browser.
 
 For shell scripts, set `BOXEN_CONTAINER` to a default instance for `boxen.shell`.
 Explicit instance arguments take precedence. `CLAUDE_CONTAINER` remains a
@@ -316,6 +328,7 @@ Both directories are merged; on a `PLUGIN_ID` collision, the user plugin overrid
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | AI coding assistant |
 | [Codex](https://github.com/openai/codex) | OpenAI coding agent |
 | [Grok Build](https://docs.x.ai/build/overview) | xAI coding agent |
+| [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | Nous Research's agent, for any model provider |
 | [cubic](https://www.cubic.dev/) | AI code review CLI |
 | [Docker](https://www.docker.com/) | Container runtime & compose. Off by default: the `docker` group is root inside the container (`--docker`) |
 | [Fly CLI](https://fly.io/docs/flyctl/) | `flyctl` (and `fly`), the command line for Fly.io. Opt-in (`--fly`); a pinned release binary in `~/.local/bin` |
@@ -352,7 +365,7 @@ Fly CLI is opt-in: tick it in the menu or pass `--fly` (or `--flyctl`). It insta
 
 ### Plugins from a Repository
 
-The optional plugins can come from a repository of your own instead of this one's `plugins/`: a team's set of tools, in the same format, kept where the team keeps things. The coding agents are not optional and stay whatever the source holds, so every container still gets its pick of Claude Code, Codex and Grok.
+The optional plugins can come from a repository of your own instead of this one's `plugins/`: a team's set of tools, in the same format, kept where the team keeps things. The coding agents are not optional and stay whatever the source holds, so every container still gets its pick of Claude Code, Codex, Grok and Hermes.
 
 ```bash
 bxn -c my-project --plugins my-org/boxen-plugins          # a GitHub repository
@@ -804,7 +817,7 @@ Instances created before this keep the default bridge. What changes for new ones
 
 ### Egress Allowlist
 
-`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`boxen-egress`), and its network card lets it reach nothing but that proxy. The proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. It decrypts nothing, except connections to a host you bind a [placeholder secret](NETWORKING.md#placeholder-secrets) to. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
+`bxn egress` limits which internet hosts a container on `boxenbr0` can reach. Its traffic goes through its own proxy ([mitmproxy](https://mitmproxy.org) with bxn's addon, in [`egress/boxen-mitmproxy`](egress/boxen-mitmproxy)) in an egress container (`bxn-egress`), and its network card lets it reach nothing but that proxy. The proxy sees the hostname each connection asks for and, for HTTPS, the server name in its TLS handshake, which must match it. It decrypts nothing, except connections to a host you bind a [placeholder secret](NETWORKING.md#placeholder-secrets) to. [NETWORKING.md](NETWORKING.md) covers what that stops and what it doesn't.
 
 ```bash
 bxn egress mode my-project enforce      # only listed hosts (restarts it the first time)
@@ -838,7 +851,8 @@ bxn egress secret rm my-project GH_TOKEN
 - **Tunnels used for another name** (a connection opened for an allowed host whose TLS handshake names a different one) are closed under `enforce` and let through under `report`, and logged either way. `bxn egress log` lists them first, under WARNINGS; `bxn egress ls` and the Network tab flag them too. See [Tunnels used for another name](NETWORKING.md#tunnels-used-for-another-name).
 - **Large uploads** to one host (by default over 250M in an hour, or 2G for agents' APIs, code hosts and registries) are logged; the names under one wildcard share a count (a name with its own limit keeps its own), so spreading an upload over them doesn't multiply the limit. `bxn egress log` lists them under WARNINGS, with how to raise that host's limit; `bxn egress ls` and the Network tab flag them too. With `bxn egress upload-cap <container> on` under `enforce`, the upload is cut instead. Limits come from [`egress/upload-limits.txt`](egress/upload-limits.txt), then `~/.config/boxen/egress-upload-limits.txt`, then the container's own. This is an alarm for bulk uploads, such as a whole repository, not a guard against leaks: a small secret passes. See [Upload warnings](NETWORKING.md#upload-warnings).
 - **Proxy updates**: when an update to bxn changes the proxy, `bxn egress refresh --all` rebuilds it in each egress container and moves every container to it, keeping open connections. `bxn egress ls` and `bxn doctor` say when one is out of date.
-- **Separate egress containers** (`--egress-container <name>` on `bxn egress mode`, making `boxen-egress-<name>`) keep groups of containers, such as different clients' work, from reaching each other's proxies. Each egress container is one security boundary.
+- **Separate egress containers** (`--egress-container <name>` on `bxn egress mode`, making `bxn-egress-<name>`) keep groups of containers, such as different clients' work, from reaching each other's proxies. Each egress container is one security boundary.
+- **The old name**: egress containers used to be called `boxen-egress`. A container made then keeps using that one, and `bxn egress` manages it as before; new containers use `bxn-egress`, so a host can have both until the older containers are gone.
 
 What an allowlist doesn't stop: data sent to an allowed host (a gist, a package upload), and some of what is reachable through an allowed shared front end such as a CDN. Hosts in the baseline that accept uploads from anyone with an account are marked `upload:` in the file. [NETWORKING.md](NETWORKING.md#what-remains) has the details.
 

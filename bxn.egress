@@ -153,7 +153,7 @@ attach() {
     error "$c is on the default bridge, so its traffic can't be confined. Recreate it with bxn -c (new instances join $BOXEN_NET)."
   egress="$(incus config get "$c" user.boxen.egress.container 2>/dev/null)"
   if [[ -n "$egress" ]]; then
-    [[ -z "$group" || "$(egress_name "$group")" == "$egress" ]] ||
+    [[ -z "$group" ]] || egress_is_group "$egress" "$group" ||
       error "$c already uses $egress. Moving it isn't supported yet."
     return 0
   fi

@@ -79,7 +79,7 @@ doctor
 assert_eq "it passes" "0" "$RC"
 assert_contains "it says so" "All clear." "$OUT"
 assert_contains "the bridge is checked" "boxenbr0 is 10.201.0.1/16" "$OUT"
-assert_contains "box's proxy is checked" "box's proxy in boxen-egress is in place" "$OUT"
+assert_contains "box's proxy is checked" "box's proxy in bxn-egress is in place" "$OUT"
 assert_not_contains "nothing fails" "FAIL" "$OUT"
 
 before="$(grep -c '' "$FAKE_INCUS_STATE/calls.log")"
@@ -170,25 +170,25 @@ assert_contains "it's named" "half is on boxenbr0 but isn't labelled" "$OUT"
 incus delete --force half
 
 echo "egress"
-incus stop boxen-egress
+incus stop bxn-egress
 doctor
 assert_eq "a stopped egress container fails" "1" "$RC"
-assert_contains "with the fix" "incus start boxen-egress" "$OUT"
-incus start boxen-egress
+assert_contains "with the fix" "incus start bxn-egress" "$OUT"
+incus start bxn-egress
 
-incus config unset boxen-egress boot.autostart
+incus config unset bxn-egress boot.autostart
 doctor
 assert_contains "no autostart is a warning" "doesn't start when the host boots" "$OUT"
-incus config set boxen-egress boot.autostart=true
+incus config set bxn-egress boot.autostart=true
 
 assert_not_contains "an egress container bxn just set up is current" "older build" "$OUT"
-version="$(cfg boxen-egress user.boxen.egress.version)"
-incus config set boxen-egress user.boxen.egress.version=0123456789abcdef
+version="$(cfg bxn-egress user.boxen.egress.version)"
+incus config set bxn-egress user.boxen.egress.version=0123456789abcdef
 doctor
 assert_eq "an older proxy build is only a warning" "0" "$RC"
-assert_contains "it's named" "boxen-egress runs an older build of bxn's proxy" "$OUT"
+assert_contains "it's named" "bxn-egress runs an older build of bxn's proxy" "$OUT"
 assert_contains "with the fix" "fix: bxn egress refresh --all" "$OUT"
-incus config set boxen-egress "user.boxen.egress.version=$version"
+incus config set bxn-egress "user.boxen.egress.version=$version"
 
 incus launch img gone -p default -p boxen-net -d "eth0,ipv4.address=10.201.0.91" >/dev/null
 incus config set gone user.managed-by=boxen user.boxen.net=isolated
@@ -199,33 +199,37 @@ assert_eq "a proxy left for a deleted container blocks nothing" "0" "$RC"
 assert_contains "it's named" "still runs a proxy (port 10001) for gone" "$OUT"
 assert_contains "with how to remove it" "boxen-egress-ctl remove gone" "$OUT"
 assert_contains "and its rule set too" "Network rule set boxen-a-gone belongs to a container that's gone" "$OUT"
+incus network acl create boxen-egress-gone >/dev/null
+doctor
+assert_contains "so is one under the egress containers' old name" "Network rule set boxen-egress-gone belongs to a container that's gone" "$OUT"
+incus network acl delete boxen-egress-gone >/dev/null
 
-echo stopping > "$FAKE_INCUS_STATE/ctl/boxen-egress/box/listening"
+echo stopping > "$FAKE_INCUS_STATE/ctl/bxn-egress/box/listening"
 doctor
 assert_eq "older proxies left by a narrowing fail" "1" "$RC"
-assert_contains "it says so" "box's proxy in boxen-egress didn't finish a change: a proxy it should have ended still runs with another policy" "$OUT"
+assert_contains "it says so" "box's proxy in bxn-egress didn't finish a change: a proxy it should have ended still runs with another policy" "$OUT"
 assert_not_contains "not as no internet" "isn't listening" "$OUT"
-rm "$FAKE_INCUS_STATE/ctl/boxen-egress/box/listening"
+rm "$FAKE_INCUS_STATE/ctl/bxn-egress/box/listening"
 
-rm -rf "$FAKE_INCUS_STATE/ctl/boxen-egress/box"
+rm -rf "$FAKE_INCUS_STATE/ctl/bxn-egress/box"
 doctor
-assert_contains "a container with no proxy fails" "boxen-egress has no proxy for box" "$OUT"
+assert_contains "a container with no proxy fails" "bxn-egress has no proxy for box" "$OUT"
 assert_contains "with how to add it back: refresh adds it" "bxn egress refresh box" "$OUT"
 assert_not_contains "not by hand, which could pick a taken port" "boxen-egress-ctl add" "$OUT"
 bash "$REPO_ROOT/bxn" egress refresh box >/dev/null 2>&1
 doctor
-assert_contains "refresh puts it back" "box's proxy in boxen-egress is in place" "$OUT"
-echo 10099 > "$FAKE_INCUS_STATE/ctl/boxen-egress/box/port"
+assert_contains "refresh puts it back" "box's proxy in bxn-egress is in place" "$OUT"
+echo 10099 > "$FAKE_INCUS_STATE/ctl/bxn-egress/box/port"
 doctor
-assert_contains "a proxy on another port than the container's fails" "box's proxy in boxen-egress listens on 10099, not its port 10000" "$OUT"
-echo 10000 > "$FAKE_INCUS_STATE/ctl/boxen-egress/box/port"
+assert_contains "a proxy on another port than the container's fails" "box's proxy in bxn-egress listens on 10099, not its port 10000" "$OUT"
+echo 10000 > "$FAKE_INCUS_STATE/ctl/bxn-egress/box/port"
 incus launch img twin -p default -p boxen-net -d "eth0,ipv4.address=10.201.0.92" >/dev/null
-incus config set twin user.managed-by=boxen user.boxen.net=isolated user.boxen.egress.container=boxen-egress user.boxen.egress.port=10000
+incus config set twin user.managed-by=boxen user.boxen.net=isolated user.boxen.egress.container=bxn-egress user.boxen.egress.port=10000
 doctor
-assert_contains "two containers on one proxy port fail" "box and twin share proxy port 10000 in boxen-egress" "$OUT"
+assert_contains "two containers on one proxy port fail" "box and twin share proxy port 10000 in bxn-egress" "$OUT"
 incus delete --force twin
 FAKE_EGRESS_CTL_FAIL='^status$' doctor
-assert_contains "a proxy manager that doesn't answer fails" "The proxy manager in boxen-egress doesn't answer" "$OUT"
+assert_contains "a proxy manager that doesn't answer fails" "The proxy manager in bxn-egress doesn't answer" "$OUT"
 
 incus config set box user.boxen.egress.transition=enforce:10.201.0.60
 doctor

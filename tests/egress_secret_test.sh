@@ -53,7 +53,7 @@ run() { OUT="$(eg "$@" 2>&1)" && RC=0 || RC=$?; }
 # A value on stdin, as a pipe gives it.
 run_in() { local v="$1"; shift; OUT="$(printf '%s\n' "$v" | eg "$@" 2>&1)" && RC=0 || RC=$?; }
 cfg() { cat "$FAKE_INCUS_STATE/instances/$1/config/$2" 2>/dev/null; }
-E=boxen-egress
+E=bxn-egress
 CTL="$FAKE_INCUS_STATE/ctl/$E"
 gen_of() { cat "$CTL/$1/current"; }
 ctl_calls() { cat "$CTL/calls.log"; }
