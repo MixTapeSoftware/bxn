@@ -1,0 +1,27 @@
+egress/boxen-mitmproxy/test_proxy.py
+  s_c690a6de962397::t_dd4aebfb8c325f 559-569
+egress/boxen-mitmproxy/addon.py
+  s_c690a6de962397::t_b635d581368f64 245-248
+bxn.egress
+  s_c690a6de962397::t_e45b440f43f5da 759,793-798
+tests/egress_secret_test.sh
+  s_c690a6de962397::t_e45b440f43f5da 219-228
+tests/egress_ctl_state_test.sh
+  s_c690a6de962397::t_dd4aebfb8c325f 400,402
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5cde52e4672077aa62581b35221e5dfcf0e997fe",
+  "prompts": {},
+  "sessions": {
+    "s_c690a6de962397": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fbd98a45-e37a-4a36-80f5-09f15aeec0b7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
