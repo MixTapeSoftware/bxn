@@ -216,6 +216,16 @@ sed -i '/^export ZS_TOKEN=/d' "$zshenv"
 run_in "v" secret set box ZS_TOKEN github.com
 assert_eq "once the line is gone, it goes through" "0" "$RC"
 eg secret rm box ZS_TOKEN >/dev/null 2>&1
+# A check that can't run is no answer: su and incus exec exit 1 on a
+# failure of their own, as grep does when it finds nothing.
+FAKE_INCUS_FAIL_EXEC='zshenv' run_in "v" secret set box ZS_TOKEN github.com
+assert_eq "a check that never ran stops it" "1" "$RC"
+assert_contains "saying so" "Could not check box's ~/.zshenv for an export of ZS_TOKEN" "$OUT"
+assert_eq "nothing recorded then either" "" "$(cfg box user.boxen.egress.secrets | tr ',' '\n' | grep '^ZS_TOKEN:' || true)"
+rm "$zshenv"
+run_in "v" secret set box ZS_TOKEN github.com
+assert_eq "no ~/.zshenv at all is clear" "0" "$RC"
+eg secret rm box ZS_TOKEN >/dev/null 2>&1
 
 echo "a mode change whose secret settings can't be written"
 run_in "v" secret set box MODE_TOKEN github.com

@@ -556,6 +556,17 @@ class ProxyTest(unittest.TestCase):
             r = p.records("BOXEN-TLS-NAME-CHECK")[0]
             self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
             p.stop()
+        # A port of digits int() doesn't take (², say) is another host, not
+        # an exception mitmproxy would log before sending the request on.
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        t.sendall(b"GET / HTTP/1.1\r\nHost: localhost:\xc2\xb2\r\nAuthorization: Bearer " + PH.encode() + b"\r\n\r\n")
+        got = t.recv(4096)
+        self.assertIn(b" 403 ", got)
+        self.assertNotIn(b"ghp_real-value", got)
+        t.close()
+        p.stop()
+        self.assertNotIn("Traceback", text(p.log_path))
         # The absolute form naming the tunnel's own host is fine.
         p = self.secret_proxy()
         t = self.decrypted(p)

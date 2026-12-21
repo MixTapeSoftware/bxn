@@ -242,7 +242,10 @@ class Boxen:
         req = flow.request
         for named in (req.host_header or "", *([req.authority] if req.authority else [])):
             h, sep, p = named.rpartition(":")
-            if not sep or not p.isdigit() or "]" in p:
+            # ASCII digits only: str.isdigit takes ² as well, which int()
+            # refuses, and an exception here is only logged by mitmproxy,
+            # which then sends the request on unchecked and uncounted.
+            if not sep or not (p.isascii() and p.isdigit()) or "]" in p:
                 h, p = named, ""
             if not names.same_host(h, t.host) or (p and int(p) != t.port):
                 log(NAME_CHECK, level="warning", connect_host=names.printable(t.host), connect_port=t.port,

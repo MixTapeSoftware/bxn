@@ -756,7 +756,7 @@ cmd_upload_cap() {
 
 # A credential for a container's proxy to add, never the container itself.
 cmd_secret() {
-  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed rc
+  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed zs
   shift 3 2>/dev/null || shift $#
   case "$sub" in
     set) [[ -n "$name" && $# -ge 1 ]] || usage 1 ;;
@@ -790,10 +790,12 @@ cmd_secret() {
     # bxn -e and --gh-token put an export of the real value in ~/.zshenv, and
     # a login shell takes that over the placeholder: the value would stay in
     # the container. Only whether the line is there is read, never the value.
-    rc=0
-    incus exec "$c" -- su - "$(id -un)" -s /bin/sh -c "[ -f ~/.zshenv ] || exit 1; grep -q '^export $name=' ~/.zshenv" </dev/null >/dev/null 2>&1 || rc=$?
-    [[ "$rc" == 1 ]] || {
-      [[ "$rc" == 0 ]] || error "Could not check $c's ~/.zshenv for an export of $name"
+    # The probe says clear or found, and nothing else passes: su and incus
+    # exec exit 1 when they fail, as grep does when it finds nothing, so an
+    # exit status alone can't tell a clear file from a check that never ran.
+    zs="$(incus exec "$c" -- su - "$(id -un)" -s /bin/sh -c "[ -e ~/.zshenv ] || { echo clear; exit 0; }; grep -q '^export $name=' ~/.zshenv; r=\$?; [ \$r -ne 0 ] || echo found; [ \$r -ne 1 ] || echo clear" </dev/null 2>/dev/null)" || true
+    [[ "$zs" == clear ]] || {
+      [[ "$zs" == found ]] || error "Could not check $c's ~/.zshenv for an export of $name"
       error "$c's ~/.zshenv exports $name itself (bxn -e or --gh-token put it there), and a login shell takes that over the placeholder, so the real value would stay in $c. Delete the line that starts with 'export $name=' from ~/.zshenv in $c (bxn shell $c), then set the secret again."
     }
     # Before the lock: a prompt mustn't hold up other bxn commands.

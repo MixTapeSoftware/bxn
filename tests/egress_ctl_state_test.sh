@@ -397,8 +397,9 @@ printf 'new' | ctl secret-set a TOK 2222222222222222
 gen a enforce 2222bbbb h1.example.com h2.example.com "secret TOK $PH 2222222222222222 h1.example.com" >/dev/null
 FAKE_SYSTEMD_START_FAIL='boxen-check_a@2.service' run tighten a 2
 assert_eq "the tighten fails at its check, changing nothing" "1" "$RC"
+reboot
 ctl boot
-assert_eq "boot starts the current generation" "1" "$(cat "$S/etc/agents/a/current")"
+assert_eq "boot starts the current generation" "1 active" "$(cat "$S/etc/agents/a/current") $(unit_state 'boxen-gen_a@1.service')"
 assert_eq "which binds the old revision, for both hosts" "TOK $PH 1111111111111111 h1.example.com h2.example.com" "$(cat "$S/etc/agents/a/gens/1/secrets")"
 assert_eq "and the old revision's value is still there for it" "old" "$(cat "$S/credstore/boxen.a.secret.TOK.1111111111111111" 2>/dev/null)"
 assert_eq "the new value is kept apart, for the retry" "new" "$(cat "$S/credstore/boxen.a.secret.TOK.2222222222222222" 2>/dev/null)"
