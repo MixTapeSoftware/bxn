@@ -1,0 +1,21 @@
+tests/egress_cli_test.sh
+  s_c690a6de962397::t_083d0c900135eb 434-447
+boxen.egress
+  s_c690a6de962397::t_083d0c900135eb 173-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d1056adcafa5582d30036dafbb44df67b7983622",
+  "prompts": {},
+  "sessions": {
+    "s_c690a6de962397": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fbd98a45-e37a-4a36-80f5-09f15aeec0b7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
