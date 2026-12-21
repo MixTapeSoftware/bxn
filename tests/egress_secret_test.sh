@@ -198,6 +198,25 @@ run_in "v" secret set box TOKEN github.com
 assert_contains "a stopped container" "isn't running" "$OUT"
 incus start box >/dev/null
 
+echo "a failed read of whether the proxy takes secrets"
+run_in "v" secret set box READ_TOKEN github.com
+g="$(gen_of box)"
+FAKE_INCUS_FAIL_CALL="^config get $E user[.]boxen[.]egress[.]secrets-supported\$" run refresh box
+assert_eq "a converge stops, rather than read it as no" "1" "$RC"
+assert_contains "saying why" "Could not read whether $E's proxy takes secrets" "$OUT"
+assert_eq "the proxy keeps its generation" "$g" "$(gen_of box)"
+assert_contains "which still binds the secret" "secret READ_TOKEN " "$(cat "$CTL/box/gens/$(gen_of box)/secrets")"
+eg secret rm box READ_TOKEN >/dev/null 2>&1
+
+echo "a new value whose record can't be saved"
+run_in "ghp_before" secret set box ROT_TOKEN github.com api.github.com
+FAKE_INCUS_FAIL_CALL='^config set box user[.]boxen[.]egress[.]secrets=' run_in "ghp_after" secret set box ROT_TOKEN github.com
+assert_eq "it fails" "1" "$RC"
+assert_eq "the new value isn't left to go to the hosts of the old record" "no" "$([[ -e "$CTL/box/secret.ROT_TOKEN" ]] && echo yes || echo no)"
+assert_contains "it says to set it again" "Set it again: bxn egress secret set box ROT_TOKEN github.com" "$OUT"
+run secret rm box ROT_TOKEN
+assert_eq "it can be removed" "0" "$RC"
+
 echo "a value the egress container lost"
 run_in "v" secret set box TOKEN github.com
 rm "$CTL/box/secret.TOKEN"

@@ -229,16 +229,19 @@ class Boxen:
         # every mode, report and off included: a tunnel is decrypted only to
         # carry a secret, and a shared front end could route a request naming
         # another host to someone else's site, with the secret in it.
-        named = flow.request.host_header or ""
-        h, sep, p = named.rpartition(":")
-        if not sep or not p.isdigit() or "]" in p:
-            h, p = named, ""
-        if not names.same_host(h, t.host) or (p and int(p) != t.port):
-            log(NAME_CHECK, level="warning", connect_host=names.printable(t.host), connect_port=t.port,
-                tls_name=names.printable(h), reason="host_mismatch", enforced=True)
-            self._refuse(flow, 403, f"This tunnel is for {t.host}; the request named another host.")
-            return
+        # HTTP/1.1's absolute form names a host in the request line too, and a
+        # server takes that one over Host (RFC 9112, section 3.2.2), so both
+        # must name it.
         req = flow.request
+        for named in (req.host_header or "", *([req.authority] if req.authority else [])):
+            h, sep, p = named.rpartition(":")
+            if not sep or not p.isdigit() or "]" in p:
+                h, p = named, ""
+            if not names.same_host(h, t.host) or (p and int(p) != t.port):
+                log(NAME_CHECK, level="warning", connect_host=names.printable(t.host), connect_port=t.port,
+                    tls_name=names.printable(h), reason="host_mismatch", enforced=True)
+                self._refuse(flow, 403, f"This tunnel is for {t.host}; the request named another host.")
+                return
         try:
             fields, used = self.swapper.apply(t.host, req.path.encode("utf-8", "surrogateescape"),
                                               list(req.headers.fields))

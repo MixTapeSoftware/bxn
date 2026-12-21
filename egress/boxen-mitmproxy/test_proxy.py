@@ -539,6 +539,31 @@ class ProxyTest(unittest.TestCase):
             self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
             p.stop()
 
+    def test_request_line_must_name_the_tunnels_host(self):
+        # HTTP/1.1's absolute form names a host in the request line too, and
+        # a server takes that one over Host (RFC 9112, section 3.2.2). So a
+        # request line naming another host is refused like a Host header that
+        # does, in every mode, before any placeholder is swapped.
+        for action, mode in (("enforce", "enforce"), ("open", "off")):
+            p = self.secret_proxy(action=action, name_check=mode)
+            t = self.decrypted(p)
+            t.sendall(b"GET https://other.example/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " +
+                      PH.encode() + b"\r\n\r\n")
+            got = t.recv(4096)
+            self.assertIn(b" 403 ", got, mode)
+            self.assertNotIn(b"ghp_real-value", got, mode)
+            t.close()
+            r = p.records("BOXEN-TLS-NAME-CHECK")[0]
+            self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
+            p.stop()
+        # The absolute form naming the tunnel's own host is fine.
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        t.sendall(b"GET https://localhost:%d/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " % self.echo.port +
+                  PH.encode() + b"\r\n\r\n")
+        self.assertIn(b" 200 ", t.recv(4096))
+        t.close()
+
     def test_secret_without_value(self):
         p = self.secret_proxy(secrets=[("GH_TOKEN", PH, None, ["localhost"])])
         t = self.decrypted(p)

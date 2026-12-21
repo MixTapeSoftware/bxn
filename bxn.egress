@@ -818,8 +818,15 @@ cmd_secret() {
   printf '%s' "$v" | egress_ctl "$egress" secret-set "$c" "$name" ||
     { boxen_unlock; error "Could not store $name's value in $egress"; }
   v=""
-  incus config set "$c" "user.boxen.egress.secrets=$keep$name:$ph:$rev:$hosts" >/dev/null ||
-    { boxen_unlock; error "Could not save $c's secrets"; }
+  if ! incus config set "$c" "user.boxen.egress.secrets=$keep$name:$ph:$rev:$hosts" >/dev/null; then
+    # Left stored, the new value would go to the hosts of the record as it
+    # was, from the proxy's next start. Without one, no proxy sends anything
+    # for the placeholder until it is set again.
+    egress_ctl "$egress" secret-rm "$c" "$name" </dev/null >/dev/null 2>&1 ||
+      warn "Could not delete $name's new value in $egress either"
+    boxen_unlock
+    error "Could not save $c's secrets, so $name's new value was discarded. Set it again: bxn egress secret set $c $name ${hosts//+/ }"
+  fi
   converge_one "$c" || { boxen_unlock; return 1; }
   boxen_unlock
   allowed="$(egress_hosts "$c")" || allowed=""
