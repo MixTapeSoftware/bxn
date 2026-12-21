@@ -969,9 +969,10 @@ egress_recover() {
 }
 
 # Brings an agent's card and proxy in line with its desired mode and hosts.
-# Prints what it did. Run under boxen_lock.
+# Prints what it did. Run under boxen_lock. Status 3: the card and proxy are
+# as asked, but a setting inside the container wasn't written.
 egress_converge() {
-  local agent="$1" force="${2:-}" mode se
+  local agent="$1" force="${2:-}" mode se guest=0
   mode="$(incus config get "$agent" user.boxen.egress 2>/dev/null)"
   mode="${mode:-enforce}"
   # An interrupted lockdown finishes first; then the container converges on
@@ -981,16 +982,6 @@ egress_converge() {
   if [[ "$mode" != off && -n "$(egress_transition "$agent")" ]]; then
     egress_recover "$agent"
     was_locked=1
-  fi
-  # Its secrets' placeholders and the authority it trusts, again: a rebuilt
-  # egress container has a new authority. Written before the proxy or the
-  # card change, so a failure here leaves both as they were, and a mode
-  # change that fails really leaves the old mode.
-  if egress_running "$agent"; then
-    se="$(egress_secret_entries "$agent")" || error "Could not read $agent's secrets"
-    if [[ -n "$se" || -n "$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" ]]; then
-      egress_write_secret_env "$agent"
-    fi
   fi
   local r=""
   case "$mode" in
@@ -1011,14 +1002,30 @@ egress_converge() {
       ;;
     *) error "$agent has an unknown egress mode: $mode" ;;
   esac
+  # Settings inside the container come after the card and the proxy, never
+  # before: a container that can't be written must not hold back a
+  # revocation, and lockdown may only now have started a stopped one. None
+  # of them loosens anything (a missing proxy setting meets a locked card, a
+  # stale placeholder carries no value), so a failure here undoes nothing:
+  # it is reported as its own part, and what bxn recorded it set stays for
+  # the next converge to finish.
   # Registration can outlive a failed first boot or settings write. Retry
   # once the container is running, including when refresh finishes lockdown.
   if egress_running "$agent" &&
      [[ "$(incus config get "$agent" user.boxen.egress.env 2>/dev/null)" != "$(egress_proxy_url "$agent")" ]]; then
-    egress_write_proxy_env "$agent"
+    ( egress_write_proxy_env "$agent" ) >&2 || guest=3
+  fi
+  # Its secrets' placeholders and the authority it trusts, again: a rebuilt
+  # egress container has a new authority.
+  if egress_running "$agent"; then
+    ( se="$(egress_secret_entries "$agent")" || error "Could not read $agent's secrets"
+      if [[ -n "$se" || -n "$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" ]]; then
+        egress_write_secret_env "$agent"
+      fi ) >&2 || guest=3
   fi
   if [[ "$was_locked" == 1 && "$r" == unchanged ]]; then r=locked; fi
   echo "$r"
+  return "$guest"
 }
 
 # --- New containers ----------------------------------------------------------

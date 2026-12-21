@@ -228,15 +228,54 @@ assert_eq "no ~/.zshenv at all is clear" "0" "$RC"
 eg secret rm box ZS_TOKEN >/dev/null 2>&1
 
 echo "a mode change whose secret settings can't be written"
+# The settings inside the container come after the card and the proxy, and
+# a failure there undoes nothing: the command says which part didn't go
+# through, never that the old mode stays while the card is open.
 run_in "v" secret set box MODE_TOKEN github.com
-g="$(gen_of box)"
 FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run mode box off
 assert_eq "it fails" "1" "$RC"
-assert_contains "saying the mode stays" "box stays enforce" "$OUT"
-assert_eq "and the card really is still restricted" "reject" "$(cfg box devices.eth0.security.acls.default.egress.action)"
-assert_eq "and the proxy still enforces" "enforce" "$(cat "$CTL/box/gens/$(gen_of box)/mode")"
-assert_eq "on the same generation" "$g" "$(gen_of box)"
+assert_contains "saying only the settings inside box are behind" "box: its proxy and card are as asked, but settings inside it weren't updated" "$OUT"
+assert_not_contains "and not that the old mode stays" "stays enforce" "$OUT"
+assert_eq "the mode is what it says: off" "off" "$(cfg box user.boxen.egress)"
+assert_eq "its card open" "allow" "$(cfg box devices.eth0.security.acls.default.egress.action)"
+assert_eq "its proxy off" "off" "$(cat "$CTL/box/gens/$(gen_of box)/mode")"
+run mode box enforce
+assert_eq "and back" "0" "$RC"
 eg secret rm box MODE_TOKEN >/dev/null 2>&1
+
+echo "a revocation whose settings inside the container can't be written"
+# A container that can't be written must not hold back a narrower policy.
+run_in "v" secret set box REV_TOKEN github.com api.github.com
+FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run secret rm box REV_TOKEN
+assert_eq "it fails" "1" "$RC"
+assert_contains "saying which part" "REV_TOKEN is out of box's proxy and its value is deleted, but" "$OUT"
+assert_eq "box's proxy no longer binds it" "" "$(grep ' REV_TOKEN ' "$CTL/box/gens/$(gen_of box)/secrets" || true)"
+assert_eq "its value is gone" "no" "$(any_value REV_TOKEN)"
+assert_contains "what bxn set stays recorded, for the next converge" "REV_TOKEN" "$(cfg box user.boxen.egress.secret-env)"
+run refresh box
+assert_eq "which finishes it" "0" "$RC"
+assert_not_contains "taking the placeholder out" "REV_TOKEN" "$(cfg box user.boxen.egress.secret-env)"
+assert_eq "for good" "" "$(cfg box environment.REV_TOKEN)"
+run_in "v" secret set box KEEP_TOKEN github.com
+run allow box narrow.example
+FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run rm box narrow.example
+assert_eq "a host's removal under the same failure fails" "1" "$RC"
+assert_eq "but box's proxy no longer allows it" "" "$(grep -x 'narrow.example' "$CTL/box/gens/$(gen_of box)/hosts" || true)"
+run refresh box
+eg secret rm box KEEP_TOKEN >/dev/null 2>&1
+
+echo "lockdown of a stopped container whose last secret went while it was stopped"
+run mode box off
+run_in "v" secret set box OFF_TOKEN github.com
+incus stop box >/dev/null
+run secret rm box OFF_TOKEN
+assert_eq "the secret goes while box is stopped" "0" "$RC"
+run mode box enforce
+assert_eq "lockdown goes through" "0" "$RC"
+assert_eq "and box runs" "RUNNING" "$(incus list "^box$" --format csv --columns s 2>/dev/null)"
+assert_eq "without the placeholder" "" "$(cfg box environment.OFF_TOKEN)"
+assert_eq "or the trust setting" "" "$(cfg box environment.NODE_EXTRA_CA_CERTS)"
+assert_eq "or the record of them" "" "$(cfg box user.boxen.egress.secret-env)"
 
 echo "a failed read of whether the proxy takes secrets"
 run_in "v" secret set box READ_TOKEN github.com

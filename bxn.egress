@@ -187,10 +187,19 @@ say_result() {
   esac
 }
 
+# Status 3 from egress_converge: the card and proxy are as asked, and only
+# a setting inside the container is behind.
+guest_behind() {
+  warn "$1: its proxy and card are as asked, but settings inside it weren't updated (above). Until they are, it may lack a new placeholder or keep one that carries nothing. Retry: bxn egress refresh $1"
+}
+
+# Status 1 when the change didn't go through, 3 when only the settings
+# inside the container are behind.
 converge_one() {
-  local c="$1" r was now
+  local c="$1" r was now rc=0
   was="$(incus config get "$c" user.boxen.egress.active 2>/dev/null)" || was=""
-  r="$(egress_converge "$c" "$FORCE")" || { warn "$c: the change didn't go through"; return 1; }
+  r="$(egress_converge "$c" "$FORCE")" || rc=$?
+  [[ "$rc" == 0 || "$rc" == 3 ]] || { warn "$c: the change didn't go through"; return 1; }
   now="$(incus config get "$c" user.boxen.egress.active 2>/dev/null)" || now=""
   # A mode can change on any command that converges: one that a stricter
   # `mode` recorded but couldn't apply. Say so before the last line.
@@ -198,21 +207,24 @@ converge_one() {
     log "$c: now ${now%%:*} (was ${was%%:*})"
   fi
   say_result "$c" "$r"
+  [[ "$rc" == 0 ]] || { guest_behind "$c"; return 3; }
 }
 
 # For an upload limit or the cap, which only new connections get.
 converge_uploads() {
-  local c="$1" r
-  r="$(egress_converge "$c" "$FORCE")" || { warn "$c: the change didn't go through"; return 1; }
+  local c="$1" r rc=0
+  r="$(egress_converge "$c" "$FORCE")" || rc=$?
+  [[ "$rc" == 0 || "$rc" == 3 ]] || { warn "$c: the change didn't go through"; return 1; }
   if [[ "$r" == widened ]]; then
     log "$c: applied to new connections; open ones keep the old limits until they close"
   else
     say_result "$c" "$r"
   fi
+  [[ "$rc" == 0 ]] || { guest_behind "$c"; return 3; }
 }
 
 cmd_mode() {
-  local c="${1:-}" mode="${2:-}" group="" old
+  local c="${1:-}" mode="${2:-}" group="" old rc=0
   shift 2 || usage 1
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -226,7 +238,11 @@ cmd_mode() {
   attach "$c" "$group"
   old="$(incus config get "$c" user.boxen.egress 2>/dev/null)" || error "Could not read $c's mode"
   incus config set "$c" "user.boxen.egress=$mode" >/dev/null || error "Could not record $c's mode"
-  if ! converge_one "$c"; then
+  converge_one "$c" || rc=$?
+  # 3: the mode went through, and only settings inside the container are
+  # behind (converge_one said so); it is kept.
+  if [[ "$rc" == 3 ]]; then boxen_unlock; return 1; fi
+  if [[ "$rc" != 0 ]]; then
     # A looser mode that didn't go through isn't kept, or the next allow, rm
     # or refresh would apply it unasked. A stricter one is kept: the next
     # converge finishes it, and until then nothing is looser than before.
@@ -756,7 +772,7 @@ cmd_upload_cap() {
 
 # A credential for a container's proxy to add, never the container itself.
 cmd_secret() {
-  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed zs
+  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed zs rc=0
   shift 3 2>/dev/null || shift $#
   case "$sub" in
     set) [[ -n "$name" && $# -ge 1 ]] || usage 1 ;;
@@ -812,13 +828,17 @@ cmd_secret() {
   done
   if [[ "$sub" == rm ]]; then
     incus config set "$c" "user.boxen.egress.secrets=${keep%,}" >/dev/null || { boxen_unlock; error "Could not save $c's secrets"; }
-    if ! converge_one "$c"; then
+    converge_one "$c" || rc=$?
+    if [[ "$rc" != 0 && "$rc" != 3 ]]; then
       boxen_unlock
       error "$name is out of $c's record, but its proxy may still use it. Retry: bxn egress secret rm $c $name"
     fi
+    # Its proxy no longer binds it, so the value goes, whether or not the
+    # container's own settings caught up (3).
     egress_ctl "$egress" secret-rm "$c" "$name" </dev/null ||
       { boxen_unlock; error "Could not delete $name's value in $egress. Retry: bxn egress secret rm $c $name"; }
     boxen_unlock
+    [[ "$rc" == 0 ]] || error "$name is out of $c's proxy and its value is deleted, but \$$name in $c still holds its placeholder, which carries nothing. Retry: bxn egress refresh $c"
     log "$c: $name removed"
     return 0
   fi
