@@ -756,7 +756,7 @@ cmd_upload_cap() {
 
 # A credential for a container's proxy to add, never the container itself.
 cmd_secret() {
-  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed
+  local sub="${1:-}" c="${2:-}" name="${3:-}" egress entries keep e h hosts="" ph="" rev v allowed rc
   shift 3 2>/dev/null || shift $#
   case "$sub" in
     set) [[ -n "$name" && $# -ge 1 ]] || usage 1 ;;
@@ -787,6 +787,15 @@ cmd_secret() {
       hosts+="${hosts:++}$h"
     done
     egress_running "$c" || error "$c isn't running. Start it first: incus start $c"
+    # bxn -e and --gh-token put an export of the real value in ~/.zshenv, and
+    # a login shell takes that over the placeholder: the value would stay in
+    # the container. Only whether the line is there is read, never the value.
+    rc=0
+    incus exec "$c" -- su - "$(id -un)" -s /bin/sh -c "[ -f ~/.zshenv ] || exit 1; grep -q '^export $name=' ~/.zshenv" </dev/null >/dev/null 2>&1 || rc=$?
+    [[ "$rc" == 1 ]] || {
+      [[ "$rc" == 0 ]] || error "Could not check $c's ~/.zshenv for an export of $name"
+      error "$c's ~/.zshenv exports $name itself (bxn -e or --gh-token put it there), and a login shell takes that over the placeholder, so the real value would stay in $c. Delete the line that starts with 'export $name=' from ~/.zshenv in $c (bxn shell $c), then set the secret again."
+    }
     # Before the lock: a prompt mustn't hold up other bxn commands.
     read_secret v "Value for $name (not shown): "
     [[ -n "$v" ]] || error "No value given for $name"
@@ -815,14 +824,14 @@ cmd_secret() {
   # keep working; only the revision says the value changed.
   [[ -n "$ph" ]] || ph="bxn-secret-$(egress_random_hex 20)"
   rev="$(egress_random_hex 8)"
-  printf '%s' "$v" | egress_ctl "$egress" secret-set "$c" "$name" ||
+  printf '%s' "$v" | egress_ctl "$egress" secret-set "$c" "$name" "$rev" ||
     { boxen_unlock; error "Could not store $name's value in $egress"; }
   v=""
   if ! incus config set "$c" "user.boxen.egress.secrets=$keep$name:$ph:$rev:$hosts" >/dev/null; then
-    # Left stored, the new value would go to the hosts of the record as it
-    # was, from the proxy's next start. Without one, no proxy sends anything
-    # for the placeholder until it is set again.
-    egress_ctl "$egress" secret-rm "$c" "$name" </dev/null >/dev/null 2>&1 ||
+    # Kept under its own revision, the new value is one no generation loads;
+    # it goes now rather than at the next change. The value the record still
+    # names keeps serving the hosts it names.
+    egress_ctl "$egress" secret-rm "$c" "$name" "$rev" </dev/null >/dev/null 2>&1 ||
       warn "Could not delete $name's new value in $egress either"
     boxen_unlock
     error "Could not save $c's secrets, so $name's new value was discarded. Set it again: bxn egress secret set $c $name ${hosts//+/ }"

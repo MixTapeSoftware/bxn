@@ -141,24 +141,25 @@ if out="$(printf '%s\n' a.example "$line" | bash "$SANDBOX/ctl" gen api enforce 
 fi
 [[ "$out" == *"no value stored for api's secret GH_TOKEN"* ]]
 echo 'ok: gen refuses a secret whose value was never stored'
-printf 'ghp_value\n' | bash "$SANDBOX/ctl" secret-set api GH_TOKEN
-[[ "$(cat "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN")" == ghp_value ]]
-[[ "$(stat -c %a "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN")" == 600 && "$(stat -c %a "$SANDBOX/credstore")" == 700 ]]
+printf 'ghp_value\n' | bash "$SANDBOX/ctl" secret-set api GH_TOKEN 0123456789abcdef
+[[ "$(cat "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN.0123456789abcdef")" == ghp_value ]]
+[[ "$(stat -c %a "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN.0123456789abcdef")" == 600 && "$(stat -c %a "$SANDBOX/credstore")" == 700 ]]
 echo 'ok: secret-set stores the value from stdin, one trailing newline dropped, readable by root only'
 for bad in '' $'two\nlines' $'tab\there'; do
-  if printf '%s' "$bad" | bash "$SANDBOX/ctl" secret-set api OTHER >/dev/null 2>&1; then echo "FAIL: secret-set took: $bad"; exit 1; fi
+  if printf '%s' "$bad" | bash "$SANDBOX/ctl" secret-set api OTHER 0123456789abcdef >/dev/null 2>&1; then echo "FAIL: secret-set took: $bad"; exit 1; fi
 done
 for bad in lower 1ST 'BAD-NAME'; do
-  if printf 'v' | bash "$SANDBOX/ctl" secret-set api "$bad" >/dev/null 2>&1; then echo "FAIL: secret-set took the name $bad"; exit 1; fi
+  if printf 'v' | bash "$SANDBOX/ctl" secret-set api "$bad" 0123456789abcdef >/dev/null 2>&1; then echo "FAIL: secret-set took the name $bad"; exit 1; fi
 done
-echo 'ok: secret-set refuses an empty or multi-line value and a name that is not an environment variable'
+if printf 'v' | bash "$SANDBOX/ctl" secret-set api OTHER not-hex >/dev/null 2>&1; then echo "FAIL: secret-set took a bad revision"; exit 1; fi
+echo 'ok: secret-set refuses an empty or multi-line value, a name that is not an environment variable, and a bad revision'
 for bad in "secret GH_TOKEN bxn-secret-short 0123456789abcdef github.com" "secret GH_TOKEN $PH 0123456789abcdef" \
            "secret GH_TOKEN $PH 0123456789abcdef *.github.com" "secret gh $PH 0123456789abcdef github.com"; do
   if printf '%s\n' "$bad" | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef >/dev/null 2>&1; then echo "FAIL: gen took: $bad"; exit 1; fi
 done
 echo 'ok: gen refuses a malformed secret line, a wildcard host or a bad name'
 gen="$(printf '%s\n' a.example "$line" | bash "$SANDBOX/ctl" gen api enforce 0123456789abcdef)"
-[[ "$(cat "$SANDBOX/etc/agents/api/gens/$gen/secrets")" == "GH_TOKEN $PH github.com api.github.com" ]]
+[[ "$(cat "$SANDBOX/etc/agents/api/gens/$gen/secrets")" == "GH_TOKEN $PH 0123456789abcdef github.com api.github.com" ]]
 [[ "$(cat "$SANDBOX/etc/agents/api/gens/$gen/secrets")" != *ghp_value* ]]
 grep -q "BEGIN PRIVATE KEY" "$SANDBOX/credstore/boxen.api.ca"
 echo 'ok: gen binds the secret by name and placeholder, never its value, and makes the authority'
@@ -169,11 +170,11 @@ ca="$(bash "$SANDBOX/ctl" ca api)"
 [[ "$ca" == *"BEGIN CERTIFICATE"* && "$ca" != *PRIVATE* ]]
 echo 'ok: ca prints the certificate without its key'
 bash "$SANDBOX/ctl" add api-v2 4751 >/dev/null
-printf 'v2\n' | bash "$SANDBOX/ctl" secret-set api-v2 GH_TOKEN
+printf 'v2\n' | bash "$SANDBOX/ctl" secret-set api-v2 GH_TOKEN 0123456789abcdef
 bash "$SANDBOX/ctl" secret-rm api GH_TOKEN
-[[ ! -e "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN" ]]
+[[ ! -e "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN.0123456789abcdef" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN.0123456789abcdef" ]]
 bash "$SANDBOX/ctl" remove api
-[[ ! -e "$SANDBOX/credstore/boxen.api.ca" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN" ]]
+[[ ! -e "$SANDBOX/credstore/boxen.api.ca" && -e "$SANDBOX/credstore/boxen.api-v2.secret.GH_TOKEN.0123456789abcdef" ]]
 echo 'ok: secret-rm and remove forget this agent secrets and authority, and leave a similarly named agent alone'
 
 # log shows refused placeholders, and a request that named another host.

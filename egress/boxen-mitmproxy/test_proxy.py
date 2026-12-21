@@ -136,9 +136,9 @@ class Proxy:
             bindings = os.path.join(d, f"secrets-{time.monotonic_ns()}")
             with open(bindings, "w") as f:
                 for name, ph, value, hosts in secrets:
-                    f.write(f"{name} {ph} {' '.join(hosts)}\n")
+                    f.write(f"{name} {ph} 0123456789abcdef {' '.join(hosts)}\n")
                     if value is not None:
-                        with open(os.path.join(creds, f"boxen.box.secret.{name}"), "w") as v:
+                        with open(os.path.join(creds, f"boxen.box.secret.{name}.0123456789abcdef"), "w") as v:
                             v.write(value)
             if ca:
                 with open(os.path.join(creds, "boxen.box.ca"), "wb") as f, open(AGENT_CA, "rb") as src:
@@ -580,6 +580,32 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 413, "refused before it's sent")
         t.close()
         self.assertEqual(p.records("BOXEN-UPLOAD-LIMIT")[0]["cut"], True)
+
+    def test_refusals_above_the_streaming_threshold(self):
+        # mitmproxy streams a body over 256k, and can't then answer with a
+        # response of bxn's own: such a refusal closes the connection instead,
+        # promptly, and nothing reaches the server.
+        big = 300000
+        p = self.secret_proxy(limits="default 100000\n", cap="on")
+        cases = (
+            ("the upload cap", b"Host: localhost\r\n"),
+            ("a request naming another host", b"Host: other.example\r\nAuthorization: Bearer " + PH.encode() + b"\r\n"),
+            ("a placeholder bound to another host", b"Host: localhost\r\nAuthorization: Bearer " + PH2.encode() + b"\r\n"),
+        )
+        for what, headers in cases:
+            t = self.decrypted(p)
+            t.settimeout(10)
+            t.sendall(b"POST / HTTP/1.1\r\n" + headers + b"Content-Length: %d\r\n\r\n" % big)
+            try:
+                got = t.recv(4096)
+            except (ConnectionError, ssl.SSLError):
+                got = b""
+            except socket.timeout:
+                self.fail(what + ": the client was left waiting")
+            self.assertNotIn(b" 200 ", got, what)
+            t.close()
+        self.assertNotIn("Traceback", text(p.log_path))
+        self.assertNotIn("NotImplementedError", text(p.log_path))
 
     def test_secrets_without_an_authority_fail_to_start(self):
         with self.assertRaises(AssertionError) as e:

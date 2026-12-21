@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 PATTERN = re.compile(rb"bxn-secret-[0-9a-f]{40}")
 _NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+_REV = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 class SecretsError(ValueError):
@@ -52,17 +53,19 @@ def load(path: str, cred_dir: str | None, agent: str) -> list[Secret]:
             w = line.split()
             if not w:
                 continue
-            if len(w) < 3 or not _NAME.match(w[0]) or not PATTERN.fullmatch(w[1].encode()):
-                raise SecretsError(f"{path} line {line_no}: want <NAME> <placeholder> <host>...")
+            if len(w) < 4 or not _NAME.match(w[0]) or not PATTERN.fullmatch(w[1].encode()) or not _REV.match(w[2]):
+                raise SecretsError(f"{path} line {line_no}: want <NAME> <placeholder> <rev> <host>...")
             value = None
             if cred_dir:
-                p = os.path.join(cred_dir, f"boxen.{agent}.secret.{w[0]}")
+                # The value stored under this generation's revision: one
+                # stored later is never sent to these, older, hosts.
+                p = os.path.join(cred_dir, f"boxen.{agent}.secret.{w[0]}.{w[2]}")
                 try:
                     with open(p, "rb") as v:
                         value = v.read()
                 except FileNotFoundError:
                     value = None
-            out.append(Secret(w[0], w[1].encode(), frozenset(h.lower() for h in w[2:]), value))
+            out.append(Secret(w[0], w[1].encode(), frozenset(h.lower() for h in w[3:]), value))
     return out
 
 

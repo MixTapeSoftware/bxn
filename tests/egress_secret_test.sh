@@ -57,6 +57,10 @@ E=bxn-egress
 CTL="$FAKE_INCUS_STATE/ctl/$E"
 gen_of() { cat "$CTL/$1/current"; }
 ctl_calls() { cat "$CTL/calls.log"; }
+# The value stored for a secret under the revision its record names, and
+# whether any value of it is stored at all.
+value_of() { local r; r="$(cfg box user.boxen.egress.secrets | tr ',' '\n' | awk -F: -v n="$1" '$1 == n { print $3 }')"; cat "$CTL/box/secret.$1.$r" 2>/dev/null; }
+any_value() { compgen -G "$CTL/box/secret.$1.*" >/dev/null && echo yes || echo no; }
 # The last widen or tighten, as bxn asked the ctl.
 last_change() { grep -E '^(widen|tighten) ' "$CTL/calls.log" | tail -1; }
 make_box() {
@@ -75,7 +79,7 @@ gen0="$(gen_of box)"
 run_in "$VALUE" secret set box GH_TOKEN github.com api.github.com
 assert_eq "it succeeds" "0" "$RC"
 assert_contains "it says what the container holds and where the value goes" "\$GH_TOKEN holds a placeholder; its proxy sends the value to github.com, api.github.com only" "$OUT"
-assert_eq "the egress container has the value, from stdin" "$VALUE" "$(cat "$CTL/box/secret.GH_TOKEN")"
+assert_eq "the egress container has the value, from stdin" "$VALUE" "$(value_of GH_TOKEN)"
 ph="$(cfg box environment.GH_TOKEN)"
 assert_eq "the container holds a placeholder" "yes" "$([[ "$ph" =~ ^bxn-secret-[0-9a-f]{40}$ ]] && echo yes || echo no)"
 assert_contains "the record has the name, placeholder and hosts" "GH_TOKEN:$ph:" "$(cfg box user.boxen.egress.secrets)"
@@ -94,7 +98,7 @@ gen1="$(gen_of box)"
 run_in "ghp_rotated" secret set box GH_TOKEN github.com api.github.com
 assert_eq "it succeeds" "0" "$RC"
 assert_eq "the placeholder stays, so running tools keep working" "$ph" "$(cfg box environment.GH_TOKEN)"
-assert_eq "the new value is stored" "ghp_rotated" "$(cat "$CTL/box/secret.GH_TOKEN")"
+assert_eq "the new value is stored" "ghp_rotated" "$(value_of GH_TOKEN)"
 assert_eq "a new generation" "$((gen1 + 1))" "$(gen_of box)"
 assert_contains "that widens" "widen box" "$(last_change)"
 
@@ -113,7 +117,7 @@ assert_not_contains "and never a value" "ghp_rotated" "$OUT"
 run secret rm box NPM_TOKEN
 assert_eq "rm succeeds" "0" "$RC"
 assert_contains "it tightens" "tighten box" "$(last_change)"
-assert_eq "its value is gone from the egress container" "no" "$([[ -e "$CTL/box/secret.NPM_TOKEN" ]] && echo yes || echo no)"
+assert_eq "its value is gone from the egress container" "no" "$(any_value NPM_TOKEN)"
 assert_eq "and its placeholder from the container" "" "$(cfg box environment.NPM_TOKEN)"
 assert_eq "the other stays" "$ph" "$(cfg box environment.GH_TOKEN)"
 run secret rm box NPM_TOKEN
@@ -167,7 +171,7 @@ assert_eq "a later rm still takes its placeholder out" "" "$(cfg box environment
 echo "a set cut short after its record"
 # The value is stored and the record written, but the converge never ran:
 # the next refresh applies it, placeholder and all.
-printf 'late\n' | bash "$FAKE_EGRESS_CTL" "$CTL" secret-set box LATE_TOKEN >/dev/null
+printf 'late\n' | bash "$FAKE_EGRESS_CTL" "$CTL" secret-set box LATE_TOKEN 0123456789abcdef >/dev/null
 late_ph="bxn-secret-$(printf 'c%.0s' $(seq 1 40))"
 incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets)${late_ph:+,}LATE_TOKEN:$late_ph:0123456789abcdef:github.com"
 incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets | sed 's/^,//')"
@@ -198,6 +202,32 @@ run_in "v" secret set box TOKEN github.com
 assert_contains "a stopped container" "isn't running" "$OUT"
 incus start box >/dev/null
 
+echo "a name ~/.zshenv already exports"
+zshenv="$FAKE_INCUS_STATE/instances/box/root/home/$(id -un)/.zshenv"
+mkdir -p "$(dirname "$zshenv")"
+printf 'export PATH="$HOME/bin:$PATH"\nexport ZS_TOKEN=ghp_literal_in_zshenv\n' > "$zshenv"
+run_in "v" secret set box ZS_TOKEN github.com
+assert_eq "it's refused" "1" "$RC"
+assert_contains "saying why and what to do" "box's ~/.zshenv exports ZS_TOKEN itself" "$OUT"
+assert_not_contains "without printing the value" "ghp_literal_in_zshenv" "$OUT"
+assert_eq "nothing is recorded" "" "$(cfg box user.boxen.egress.secrets | tr ',' '\n' | grep '^ZS_TOKEN:' || true)"
+assert_eq "or stored" "no" "$(any_value ZS_TOKEN)"
+sed -i '/^export ZS_TOKEN=/d' "$zshenv"
+run_in "v" secret set box ZS_TOKEN github.com
+assert_eq "once the line is gone, it goes through" "0" "$RC"
+eg secret rm box ZS_TOKEN >/dev/null 2>&1
+
+echo "a mode change whose secret settings can't be written"
+run_in "v" secret set box MODE_TOKEN github.com
+g="$(gen_of box)"
+FAKE_INCUS_FAIL_EXEC='bxn secrets: begin' run mode box off
+assert_eq "it fails" "1" "$RC"
+assert_contains "saying the mode stays" "box stays enforce" "$OUT"
+assert_eq "and the card really is still restricted" "reject" "$(cfg box devices.eth0.security.acls.default.egress.action)"
+assert_eq "and the proxy still enforces" "enforce" "$(cat "$CTL/box/gens/$(gen_of box)/mode")"
+assert_eq "on the same generation" "$g" "$(gen_of box)"
+eg secret rm box MODE_TOKEN >/dev/null 2>&1
+
 echo "a failed read of whether the proxy takes secrets"
 run_in "v" secret set box READ_TOKEN github.com
 g="$(gen_of box)"
@@ -212,14 +242,15 @@ echo "a new value whose record can't be saved"
 run_in "ghp_before" secret set box ROT_TOKEN github.com api.github.com
 FAKE_INCUS_FAIL_CALL='^config set box user[.]boxen[.]egress[.]secrets=' run_in "ghp_after" secret set box ROT_TOKEN github.com
 assert_eq "it fails" "1" "$RC"
-assert_eq "the new value isn't left to go to the hosts of the old record" "no" "$([[ -e "$CTL/box/secret.ROT_TOKEN" ]] && echo yes || echo no)"
+assert_eq "the new value isn't kept" "" "$(grep -l ghp_after "$CTL"/box/secret.ROT_TOKEN.* 2>/dev/null || true)"
+assert_eq "the record's own value stays, for the hosts it names" "ghp_before" "$(value_of ROT_TOKEN)"
 assert_contains "it says to set it again" "Set it again: bxn egress secret set box ROT_TOKEN github.com" "$OUT"
 run secret rm box ROT_TOKEN
 assert_eq "it can be removed" "0" "$RC"
 
 echo "a value the egress container lost"
 run_in "v" secret set box TOKEN github.com
-rm "$CTL/box/secret.TOKEN"
+rm -f "$CTL"/box/secret.TOKEN.*
 incus config set box "user.boxen.egress.secrets=$(cfg box user.boxen.egress.secrets | sed 's/:[0-9a-f]\{16\}:/:0123456789abcdef:/')"
 run refresh box
 assert_eq "a generation can't be made without it" "1" "$RC"

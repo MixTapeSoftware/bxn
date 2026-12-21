@@ -982,6 +982,16 @@ egress_converge() {
     egress_recover "$agent"
     was_locked=1
   fi
+  # Its secrets' placeholders and the authority it trusts, again: a rebuilt
+  # egress container has a new authority. Written before the proxy or the
+  # card change, so a failure here leaves both as they were, and a mode
+  # change that fails really leaves the old mode.
+  if egress_running "$agent"; then
+    se="$(egress_secret_entries "$agent")" || error "Could not read $agent's secrets"
+    if [[ -n "$se" || -n "$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" ]]; then
+      egress_write_secret_env "$agent"
+    fi
+  fi
   local r=""
   case "$mode" in
     off)
@@ -1006,14 +1016,6 @@ egress_converge() {
   if egress_running "$agent" &&
      [[ "$(incus config get "$agent" user.boxen.egress.env 2>/dev/null)" != "$(egress_proxy_url "$agent")" ]]; then
     egress_write_proxy_env "$agent"
-  fi
-  # Its secrets' placeholders and the authority it trusts, again: a rebuilt
-  # egress container has a new authority.
-  if egress_running "$agent"; then
-    se="$(egress_secret_entries "$agent")" || error "Could not read $agent's secrets"
-    if [[ -n "$se" || -n "$(incus config get "$agent" user.boxen.egress.secret-env 2>/dev/null)" ]]; then
-      egress_write_secret_env "$agent"
-    fi
   fi
   if [[ "$was_locked" == 1 && "$r" == unchanged ]]; then r=locked; fi
   echo "$r"

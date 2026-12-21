@@ -33,8 +33,8 @@
 #   hosts <agent>                    the hosts the current generation allows
 #   secrets <agent>                  the current generation's secrets: "<NAME>
 #                                    <host>..." per line, never a value
-#   secret-set <agent> <NAME>        store a secret's value, read from stdin
-#   secret-rm <agent> <NAME>         forget it
+#   secret-set <agent> <NAME> <rev>  store a secret's value, read from stdin
+#   secret-rm <agent> <NAME> [<rev>] forget that value, or every one of NAME
 #   ca <agent>                       the agent's proxy certificate authority, as
 #                                    PEM, made on first use; its key stays here
 #   log <agent> [<since>]            decisions as TSV: time host port decision reason gen;
@@ -50,8 +50,12 @@ set -euo pipefail
 ETC=/etc/boxen-egress
 LIB=/usr/local/libexec/boxen
 # Secret values and each agent's certificate authority, where systemd's
-# ImportCredential finds them: boxen.<agent>.ca and boxen.<agent>.secret.<NAME>.
-# Agent names hold no dot, so one agent's glob never matches another's.
+# ImportCredential finds them: boxen.<agent>.ca and
+# boxen.<agent>.secret.<NAME>.<rev>. Each value is kept under its revision,
+# and a generation loads the revision it was made with: one started again
+# (by boot, say) after a newer value was stored never sends that value to
+# its own, older hosts. Agent names hold no dot, so one agent's glob never
+# matches another's.
 CREDSTORE=/etc/credstore
 UNITS=/etc/systemd/system
 ACK_SOCK=/run/boxen-egress-ack.sock
@@ -73,7 +77,8 @@ valid_agent() { [[ "$1" =~ ^[a-zA-Z][a-zA-Z0-9-]{0,62}$ ]] || die "bad agent nam
 valid_gen() { [[ "$1" =~ ^[0-9]+$ ]] || die "bad generation: $1"; }
 # A secret's name is an environment variable's; its placeholder is bxn's.
 valid_secret() { [[ "$1" =~ ^[A-Z_][A-Z0-9_]{0,63}$ ]] || die "bad secret name: $1"; }
-secret_file() { echo "$CREDSTORE/boxen.$1.secret.$2"; }
+secret_file() { echo "$CREDSTORE/boxen.$1.secret.$2.$3"; }
+valid_rev() { [[ "$1" =~ ^[0-9a-f]{8,64}$ ]] || die "bad secret revision: $1"; }
 ca_file() { echo "$CREDSTORE/boxen.$1.ca"; }
 # Lowercase punycode hostnames, a wildcard only as a leading "*.", and a last
 # label that starts with a letter, so no IP address passes.
@@ -319,16 +324,17 @@ cmd_gen() {
         # secret <NAME> <placeholder> <rev> <host>...: the proxy swaps the
         # placeholder for the stored value on requests to these hosts only.
         # rev changes when the value does, so a new value makes a new
-        # generation; the generation records only the name and placeholder.
+        # generation; the generation records the name, placeholder and rev,
+        # and loads the value stored under that rev.
         read -r w name ph rev sh <<< "$host"
         valid_secret "$name"
         [[ "$ph" =~ ^bxn-secret-[0-9a-f]{40}$ && "$rev" =~ ^[0-9a-f]{8,64}$ && -n "$sh" ]] || die "bad secret line for $name"
         for h in $sh; do
           valid_host "$h" && [[ "$h" != \** ]] || die "bad host for secret $name: $h"
         done
-        [[ -s "$(secret_file "$agent" "$name")" ]] ||
+        [[ -s "$(secret_file "$agent" "$name" "$rev")" ]] ||
           die "no value stored for $agent's secret $name; set it again on the host: bxn egress secret set $agent $name $sh"
-        secrets+="$name $ph $sh"$'\n' ;;
+        secrets+="$name $ph $rev $sh"$'\n' ;;
       *)
         valid_host "$host" || die "bad hostname: $host"
         names_probe "$host" && die "$host is reserved for the proxy's own check; leave it out"
@@ -419,14 +425,16 @@ prune_secrets() {
   # No file: the generation binds nothing. One that can't be read stops the
   # prune, so an error never reads as "binds nothing" and deletes them all.
   if [[ -e "$b" ]]; then
-    bound="$(awk '{ print $1 }' < "$b")" || return 0
+    bound="$(awk '{ print $1 "." $3 }' < "$b")" || return 0
   fi
   for f in "$CREDSTORE"/boxen."$agent".secret.*; do
     [[ -e "$f" ]] || continue
     name="${f##*.secret.}"
     # Matched in the shell, not through a pipe: grep -q can end before the
     # writer has, and under pipefail that would read as no match. Names are
-    # capitals, digits and _, so nothing in one is a pattern.
+    # capitals, digits and _, and revisions hex, so nothing in one is a
+    # pattern. A value under any other revision is one no generation from
+    # now on will load.
     [[ $'\n'"$bound"$'\n' == *$'\n'"$name"$'\n'* ]] || rm -f "$f"
   done
 }
@@ -442,21 +450,26 @@ cmd_ca() {
 # A secret's value arrives on stdin, never as an argument, and is stored
 # where only root reads it. One trailing newline is dropped, so echo works.
 cmd_secret_set() {
-  local agent="$1" name="$2" v f LC_ALL=C
-  valid_agent "$agent"; valid_secret "$name"
+  local agent="$1" name="$2" rev="$3" v f LC_ALL=C
+  valid_agent "$agent"; valid_secret "$name"; valid_rev "$rev"
   [[ -d "$(agent_dir "$agent")" ]] || die "unknown agent: $agent"
   v="$(cat)"
   # Sent in an HTTP header, so printable ASCII only: no line breaks.
   [[ -n "$v" && ${#v} -le 8192 && "$v" =~ ^[[:print:]]+$ ]] ||
     die "a secret's value is 1 to 8192 printable ASCII characters, on one line"
   install -d -m 700 "$CREDSTORE"
-  f="$(secret_file "$agent" "$name")"
+  f="$(secret_file "$agent" "$name" "$rev")"
   ( umask 077; printf '%s' "$v" > "$f.new" ) && mv "$f.new" "$f" || die "could not store $agent's secret $name"
 }
 
 cmd_secret_rm() {
   valid_agent "$1"; valid_secret "$2"
-  rm -f "$(secret_file "$1" "$2")"
+  if [[ -n "${3:-}" ]]; then
+    valid_rev "$3"
+    rm -f "$(secret_file "$1" "$2" "$3")"
+  else
+    rm -f "$CREDSTORE/boxen.$1.secret.$2".*
+  fi
 }
 
 cmd_secrets() {
@@ -465,7 +478,7 @@ cmd_secrets() {
   cur="$(current "$1")"
   [[ "$cur" == none ]] && return 0
   [[ -f "$(gen_dir "$1" "$cur")/secrets" ]] || return 0
-  awk 'NF >= 3 { printf "%s", $1; for (i = 3; i <= NF; i++) printf " %s", $i; print "" }' "$(gen_dir "$1" "$cur")/secrets"
+  awk 'NF >= 4 { printf "%s", $1; for (i = 4; i <= NF; i++) printf " %s", $i; print "" }' "$(gen_dir "$1" "$cur")/secrets"
 }
 
 # The probe's decision record, from one unit's journal since a cursor.
@@ -813,8 +826,8 @@ case "$c" in
   status) cmd_status "$@" ;;
   hosts) [[ $# -eq 1 ]] || die "usage: hosts <agent>"; cmd_hosts "$@" ;;
   secrets) [[ $# -eq 1 ]] || die "usage: secrets <agent>"; cmd_secrets "$@" ;;
-  secret-set) [[ $# -eq 2 ]] || die "usage: secret-set <agent> <NAME> < value"; cmd_secret_set "$@" ;;
-  secret-rm) [[ $# -eq 2 ]] || die "usage: secret-rm <agent> <NAME>"; cmd_secret_rm "$@" ;;
+  secret-set) [[ $# -eq 3 ]] || die "usage: secret-set <agent> <NAME> <rev> < value"; cmd_secret_set "$@" ;;
+  secret-rm) [[ $# -eq 2 || $# -eq 3 ]] || die "usage: secret-rm <agent> <NAME> [<rev>]"; cmd_secret_rm "$@" ;;
   ca) [[ $# -eq 1 ]] || die "usage: ca <agent>"; cmd_ca "$@" ;;
   log) [[ $# -ge 1 ]] || die "usage: log <agent> [<since>]"; cmd_log "$@" ;;
   uploads) [[ $# -ge 1 ]] || die "usage: uploads <agent> [<since>]"; cmd_uploads "$@" ;;

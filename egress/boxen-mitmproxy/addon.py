@@ -215,6 +215,13 @@ class Boxen:
         await self._decide(flow, flow.request.host, flow.request.port, "http")
 
     def _refuse(self, flow: http.HTTPFlow, status: int, text: str) -> None:
+        # mitmproxy streams a body over its threshold (256k), and a streamed
+        # request can't be answered with a response of bxn's own: the
+        # connection is closed instead, before anything goes on. The log line
+        # is written before this, so `bxn egress log` still says why.
+        if flow.request.stream:
+            flow.kill()
+            return
         flow.response = http.Response.make(status, (text + "\n").encode(), {"Content-Type": "text/plain"})
 
     def _in_tunnel(self, flow: http.HTTPFlow) -> None:

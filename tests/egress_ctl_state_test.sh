@@ -342,25 +342,25 @@ chmod +x "$S/lib/mitmproxy/venv/bin/python"
 sed -i "s|^LIB=.*|LIB=$S/lib|" "$S/ctl"
 ctl add a 4750
 PH="bxn-secret-$(printf 'a%.0s' $(seq 1 40))"
-printf 'one' | ctl secret-set a ONE
-printf 'two' | ctl secret-set a TWO
+printf 'one' | ctl secret-set a ONE 0123456789abcdef
+printf 'two' | ctl secret-set a TWO 0123456789abcdef
 gen a enforce 1111aaaa h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret TWO $PH 0123456789abcdef h1.example.com" >/dev/null
 ctl widen a 1
-assert_eq "both values stay while both are bound" "yes yes" "$([[ -s "$S/credstore/boxen.a.secret.ONE" ]] && echo yes) $([[ -s "$S/credstore/boxen.a.secret.TWO" ]] && echo yes)"
+assert_eq "both values stay while both are bound" "yes yes" "$([[ -s "$S/credstore/boxen.a.secret.ONE.0123456789abcdef" ]] && echo yes) $([[ -s "$S/credstore/boxen.a.secret.TWO.0123456789abcdef" ]] && echo yes)"
 # rm TWO: its new generation took over, and the rm stopped before secret-rm.
 gen a enforce 2222bbbb h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" >/dev/null
 ctl tighten a 2
-assert_eq "a value the current generation no longer binds is gone" "no" "$([[ -e "$S/credstore/boxen.a.secret.TWO" ]] && echo yes || echo no)"
-assert_eq "the one it binds stays" "one" "$(cat "$S/credstore/boxen.a.secret.ONE")"
+assert_eq "a value the current generation no longer binds is gone" "no" "$([[ -e "$S/credstore/boxen.a.secret.TWO.0123456789abcdef" ]] && echo yes || echo no)"
+assert_eq "the one it binds stays" "one" "$(cat "$S/credstore/boxen.a.secret.ONE.0123456789abcdef")"
 # set THREE stopped after storing its value, before its record.
-printf 'three' | ctl secret-set a THREE
+printf 'three' | ctl secret-set a THREE 0123456789abcdef
 gen a enforce 3333cccc h1.example.com wide.example.com "secret ONE $PH 0123456789abcdef h1.example.com" >/dev/null
 ctl widen a 3
-assert_eq "a value stored but never recorded goes at the next change" "no" "$([[ -e "$S/credstore/boxen.a.secret.THREE" ]] && echo yes || echo no)"
+assert_eq "a value stored but never recorded goes at the next change" "no" "$([[ -e "$S/credstore/boxen.a.secret.THREE.0123456789abcdef" ]] && echo yes || echo no)"
 assert_eq "the authority stays" "yes" "$([[ -s "$S/credstore/boxen.a.ca" ]] && echo yes || echo no)"
 # A record that can't be read stops the prune rather than deleting what
 # the current generation binds.
-printf 'two' | ctl secret-set a TWO
+printf 'two' | ctl secret-set a TWO 0123456789abcdef
 gen a enforce 5555eeee h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret TWO $PH 0123456789abcdef h1.example.com" >/dev/null
 ctl widen a 4
 mv "$S/etc/agents/a/gens/4/secrets" "$S/etc/agents/a/gens/4/secrets.real"
@@ -370,14 +370,42 @@ rmdir "$S/etc/agents/a/gens/4/secrets"; mv "$S/etc/agents/a/gens/4/secrets.real"
 mv "$S/etc/agents/a/gens/5/secrets" "$S/etc/agents/a/gens/5/secrets.real"
 mkdir "$S/etc/agents/a/gens/5/secrets"
 ctl widen a 5
-assert_eq "a bound value survives a record it can't read" "two" "$(cat "$S/credstore/boxen.a.secret.TWO" 2>/dev/null)"
+assert_eq "a bound value survives a record it can't read" "two" "$(cat "$S/credstore/boxen.a.secret.TWO.0123456789abcdef" 2>/dev/null)"
 rmdir "$S/etc/agents/a/gens/5/secrets"; mv "$S/etc/agents/a/gens/5/secrets.real" "$S/etc/agents/a/gens/5/secrets"
 # A change that doesn't go through takes nothing out.
-printf 'four' | ctl secret-set a FOUR
+printf 'four' | ctl secret-set a FOUR 0123456789abcdef
 gen a enforce 7777aaaa h1.example.com "secret ONE $PH 0123456789abcdef h1.example.com" "secret FOUR $PH 0123456789abcdef h1.example.com" >/dev/null
 FAKE_SYSTEMD_START_FAIL='boxen-gen_a@6.service' run tighten a 6
 assert_eq "a failed tighten" "1" "$RC"
-assert_eq "leaves ONE's value" "one" "$(cat "$S/credstore/boxen.a.secret.ONE" 2>/dev/null)"
+assert_eq "leaves ONE's value" "one" "$(cat "$S/credstore/boxen.a.secret.ONE.0123456789abcdef" 2>/dev/null)"
+
+echo "a generation started again after a newer value was stored"
+# Two hosts with the old value -> a new value bound to one -> its tighten
+# fails -> reboot. Boot starts the generation that is still current, and it
+# must load the old value, for its own hosts, not the new one.
+fresh
+mkdir -p "$S/lib/mitmproxy/venv/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "-----BEGIN CERTIFICATE-----" x "-----END CERTIFICATE-----" > "$4/mitmproxy-ca.pem"\n' > "$S/lib/mitmproxy/venv/bin/python"
+chmod +x "$S/lib/mitmproxy/venv/bin/python"
+sed -i "s|^LIB=.*|LIB=$S/lib|" "$S/ctl"
+ctl add a 4750
+PH="bxn-secret-$(printf 'a%.0s' $(seq 1 40))"
+printf 'old' | ctl secret-set a TOK 1111111111111111
+gen a enforce 1111aaaa h1.example.com h2.example.com "secret TOK $PH 1111111111111111 h1.example.com h2.example.com" >/dev/null
+ctl widen a 1
+printf 'new' | ctl secret-set a TOK 2222222222222222
+gen a enforce 2222bbbb h1.example.com h2.example.com "secret TOK $PH 2222222222222222 h1.example.com" >/dev/null
+FAKE_SYSTEMD_START_FAIL='boxen-check_a@2.service' run tighten a 2
+assert_eq "the tighten fails at its check, changing nothing" "1" "$RC"
+ctl boot
+assert_eq "boot starts the current generation" "1" "$(cat "$S/etc/agents/a/current")"
+assert_eq "which binds the old revision, for both hosts" "TOK $PH 1111111111111111 h1.example.com h2.example.com" "$(cat "$S/etc/agents/a/gens/1/secrets")"
+assert_eq "and the old revision's value is still there for it" "old" "$(cat "$S/credstore/boxen.a.secret.TOK.1111111111111111" 2>/dev/null)"
+assert_eq "the new value is kept apart, for the retry" "new" "$(cat "$S/credstore/boxen.a.secret.TOK.2222222222222222" 2>/dev/null)"
+gen a enforce 3333cccc h1.example.com h2.example.com "secret TOK $PH 2222222222222222 h1.example.com" >/dev/null
+ctl tighten a 3
+assert_eq "once the retry goes through, the old value goes" "no" "$([[ -e "$S/credstore/boxen.a.secret.TOK.1111111111111111" ]] && echo yes || echo no)"
+assert_eq "and the new one stays" "new" "$(cat "$S/credstore/boxen.a.secret.TOK.2222222222222222" 2>/dev/null)"
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

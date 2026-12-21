@@ -79,20 +79,27 @@ class Load(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             creds = os.path.join(d, "creds")
             os.mkdir(creds)
-            with open(os.path.join(creds, "boxen.box.secret.GH_TOKEN"), "wb") as f:
+            with open(os.path.join(creds, "boxen.box.secret.GH_TOKEN.0123456789abcdef"), "wb") as f:
                 f.write(b"ghp_real")
+            # A newer value, which a generation bound to the older revision
+            # must not load.
+            with open(os.path.join(creds, "boxen.box.secret.GH_TOKEN.fedcba9876543210"), "wb") as f:
+                f.write(b"ghp_newer")
             # Another agent's credential, which this one must never read.
-            with open(os.path.join(creds, "boxen.box-2.secret.NPM_TOKEN"), "wb") as f:
+            with open(os.path.join(creds, "boxen.box-2.secret.NPM_TOKEN.0123456789abcdef"), "wb") as f:
                 f.write(b"not-ours")
             path = os.path.join(d, "secrets")
             with open(path, "w") as f:
-                f.write(f"GH_TOKEN {GH.decode()} github.com API.github.com\nNPM_TOKEN {NPM.decode()} registry.npmjs.org\n")
+                f.write(f"GH_TOKEN {GH.decode()} 0123456789abcdef github.com API.github.com\n"
+                        f"NPM_TOKEN {NPM.decode()} 0123456789abcdef registry.npmjs.org\n")
             got = P.load(path, creds, "box")
             self.assertEqual([(s.name, s.value, sorted(s.hosts)) for s in got],
                              [("GH_TOKEN", b"ghp_real", ["api.github.com", "github.com"]),
                               ("NPM_TOKEN", None, ["registry.npmjs.org"])])
-            for bad in ("GH_TOKEN bxn-secret-short github.com\n", "lower " + GH.decode() + " github.com\n",
-                        "GH_TOKEN " + GH.decode() + "\n"):
+            for bad in ("GH_TOKEN bxn-secret-short 0123456789abcdef github.com\n",
+                        "lower " + GH.decode() + " 0123456789abcdef github.com\n",
+                        "GH_TOKEN " + GH.decode() + " 0123456789abcdef\n",
+                        "GH_TOKEN " + GH.decode() + " github.com\n", "GH_TOKEN " + GH.decode() + " not-hex github.com\n"):
                 with open(path, "w") as f:
                     f.write(bad)
                 with self.assertRaises(P.SecretsError, msg=bad):

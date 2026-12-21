@@ -40,7 +40,7 @@ BOXEN_UPLOAD_CAP="$(cat "$dir/upload-cap" 2>/dev/null || echo off)"
 export BOXEN_UPLOAD_CAP
 # The generation's secrets: names, placeholders and hosts. Their values and
 # the agent's certificate authority come from systemd's ImportCredential, in
-# $CREDENTIALS_DIRECTORY, as boxen.<agent>.secret.<NAME> and boxen.<agent>.ca.
+# $CREDENTIALS_DIRECTORY, as boxen.<agent>.secret.<NAME>.<rev> and boxen.<agent>.ca.
 unset BOXEN_SECRETS
 [[ ! -s "$dir/secrets" ]] || export BOXEN_SECRETS="$dir/secrets"
 export BOXEN_AGENT="$agent"
