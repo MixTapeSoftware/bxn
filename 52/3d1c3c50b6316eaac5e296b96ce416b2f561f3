@@ -1,0 +1,25 @@
+tests/egress_secret_test.sh
+  s_c690a6de962397::t_dd423de693b7d1 275
+  s_c690a6de962397::t_054a9129cda479 231-233,237-243,246-274,276-278
+  s_c690a6de962397::t_a3ff6dc3f29e07 279
+boxen.egress
+  s_c690a6de962397::t_dd423de693b7d1 972-973,975,1005-1011,1016-1024,1028
+bxn.egress
+  s_c690a6de962397::t_dd423de693b7d1 190-197,199,201-202,210,215-217,223,227,241-245,775,831-832,836-837,841
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "523d1c3c50b6316eaac5e296b96ce416b2f561f3",
+  "prompts": {},
+  "sessions": {
+    "s_c690a6de962397": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fbd98a45-e37a-4a36-80f5-09f15aeec0b7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
