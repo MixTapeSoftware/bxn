@@ -170,7 +170,14 @@ egress_spec() {
   fi
   printf '%s\n' "$spec"
 }
-egress_watches_uploads() { [[ "$(incus config get "$1" user.boxen.egress.upload-watch 2>/dev/null)" == 1 ]]; }
+# A read that fails is an error, not a no: taken as one, a change would
+# build the agent's next generation without its limits and cap.
+egress_watches_uploads() {
+  local v
+  v="$(incus config get "$1" user.boxen.egress.upload-watch 2>/dev/null)" ||
+    error "Could not read whether $1's proxy watches uploads"
+  [[ "$v" == 1 ]]
+}
 
 # --- Upload limits -------------------------------------------------------------
 # The proxy counts the bytes a container sends each host over the trailing
