@@ -402,7 +402,7 @@ check_egress() {
           [[ "$(egress_agent_acl "$(inst_field "$row" 1)")" == "$a" ]] && { found=1; break; }
         done
         ;;
-      "$BOXEN_EGRESS_DEFAULT" | "$BOXEN_EGRESS_DEFAULT"-*)
+      "$BOXEN_EGRESS_DEFAULT" | "$BOXEN_EGRESS_DEFAULT"-* | "$BOXEN_EGRESS_OLD_DEFAULT" | "$BOXEN_EGRESS_OLD_DEFAULT"-*)
         found=0
         grep -qx "$a" <<< "$egresses" && found=1
         ;;

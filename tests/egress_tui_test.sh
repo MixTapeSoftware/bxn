@@ -87,21 +87,21 @@ chmod +x "$S/bin/incus" "$S/repo/bxn.egress"
 cat > "$S/instances.json" <<'EOF'
 [
  {"name":"box","status":"Running","type":"container",
-  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"boxen-egress",
+  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"bxn-egress",
     "user.boxen.egress":"enforce","user.boxen.egress.port":"10000","user.boxen.egress.active":"enforce:0123456789abcdef",
     "user.boxen.egress.plugin-allow":"*.tailscale.com,tailscale.com"},
   "state":{"pid":100,"cpu":{"usage":5000000000},"memory":{"usage":432316416},"disk":{},"network":{}}},
  {"name":"plain","status":"Running","type":"container","expanded_config":{"user.managed-by":"boxen"},
   "state":{"pid":102,"cpu":{"usage":5000000000},"memory":{"usage":432316416},"disk":{},"network":{}}},
  {"name":"rbox","status":"Running","type":"container",
-  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"boxen-egress",
+  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"bxn-egress",
     "user.boxen.egress":"report","user.boxen.egress.port":"10001","user.boxen.egress.active":"enforce:0123456789abcdef"},
   "state":{"pid":101,"cpu":{"usage":5000000000},"memory":{"usage":432316416},"disk":{},"network":{}}},
  {"name":"stuck","status":"Stopped","type":"container",
-  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"boxen-egress",
+  "expanded_config":{"user.managed-by":"boxen","user.boxen.egress.container":"bxn-egress",
     "user.boxen.egress":"enforce","user.boxen.egress.transition":"enforce:10.201.0.30"},
   "state":{"pid":0,"cpu":{"usage":0},"memory":{"usage":0},"disk":{},"network":null}},
- {"name":"boxen-egress","status":"Running","type":"container","expanded_config":{"user.managed-by":"boxen","user.boxen.role":"egress"},
+ {"name":"bxn-egress","status":"Running","type":"container","expanded_config":{"user.managed-by":"boxen","user.boxen.role":"egress"},
   "state":{"pid":103,"cpu":{"usage":5000000000},"memory":{"usage":432316416},"disk":{},"network":{}}},
  {"name":"other","status":"Running","type":"container","expanded_config":{},
   "state":{"pid":104,"cpu":{"usage":5000000000},"memory":{"usage":432316416},"disk":{},"network":{}}}
@@ -131,7 +131,7 @@ cols=$(sed 's/🔒/XX/g; s/🔓/XX/g; s/●/o/g; s/○/o/g' <<<"$frame" |
   while IFS= read -r line; do if [[ "$line" == *"│"* ]]; then p=${line%%│*}; echo "${#p}"; fi; done | sort -u | wc -l)
 assert_eq "the marks keep the divider in one column" "1" "$((cols))"
 assert_contains "Info shows the mode" "Egress        enforce: only listed hosts" "$frame"
-assert_contains "Info shows the proxy" "Proxy         boxen-egress:10000" "$frame"
+assert_contains "Info shows the proxy" "Proxy         bxn-egress:10000" "$frame"
 assert_contains "Info marks Tailscale as not confined" "Tailscale     not confined against a determined agent" "$frame"
 assert_contains "the tabs are listed" "Network" "$frame"
 out=$(keys j j | tui) || true

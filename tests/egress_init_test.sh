@@ -115,7 +115,7 @@ init tbox --from base
 assert_eq "it builds" "0" "$RC"
 [[ "$RC" == 0 ]] || tail -20 "$SANDBOX/out"
 assert_before "its card is locked before its first start" '^config device set tbox eth0 security.acls=boxen-a-tbox' '^start tbox'
-assert_before "its proxy is verified before its first start" '^exec boxen-egress -- /usr/local/sbin/boxen-egress-ctl (tighten|widen) tbox' '^start tbox'
+assert_before "its proxy is verified before its first start" '^exec bxn-egress -- /usr/local/sbin/boxen-egress-ctl (tighten|widen) tbox' '^start tbox'
 assert_eq "it's never stopped for a lockdown" "" "$(grep '^stop tbox' "$FAKE_INCUS_STATE/calls.log" || true)"
 assert_eq "both plugins ran locked, in name order" "locked-one:locked open-one:locked" "$(tr '\n' ' ' < "$SANDBOX/order" | sed 's/ $//')"
 assert_eq "the build is done" "done" "$(cfg tbox user.boxen.egress.build)"
@@ -131,7 +131,7 @@ fresh
 init obox --egress off --from base
 assert_eq "--egress off builds" "0" "$RC"
 assert_eq "--egress off starts it as soon as it's created" "start obox" "$(grep -A1 -E '^init [^ ]+ obox' "$FAKE_INCUS_STATE/calls.log" | sed -n 2p)"
-assert_eq "--egress off makes no egress container" "no" "$([[ -d "$FAKE_INCUS_STATE/instances/boxen-egress" ]] && echo yes || echo no)"
+assert_eq "--egress off makes no egress container" "no" "$([[ -d "$FAKE_INCUS_STATE/instances/bxn-egress" ]] && echo yes || echo no)"
 assert_eq "--egress off has no build state" "" "$(cfg obox user.boxen.egress.build)"
 assert_contains "an off launch from a template clears its old proxy settings" "rm -f /etc/apt/apt.conf.d/95boxen-proxy" "$(cat "$FAKE_INCUS_STATE/exec.log")"
 assert_eq "and takes them out of Docker's client config" "null" "$(docker_cfg obox .proxies)"
@@ -147,7 +147,7 @@ assert_eq "it reports" "report" "$(cfg rbox user.boxen.egress)"
 fresh
 init gbox --egress-container eogva --from base
 assert_eq "--egress-container builds" "0" "$RC"
-assert_eq "its proxy is in the named egress container" "boxen-egress-eogva" "$(cfg gbox user.boxen.egress.container)"
+assert_eq "its proxy is in the named egress container" "bxn-egress-eogva" "$(cfg gbox user.boxen.egress.container)"
 fresh
 init x --insecure-network --egress enforce --from base
 assert_eq "an allowlist on the default bridge is refused" "1" "$RC"
@@ -160,7 +160,7 @@ assert_contains "an unknown mode is refused" "--egress must be enforce, report o
 echo "dry run and Node"
 fresh
 init dry --dry-run
-assert_contains "--dry-run names the allowlist" "Egress:      enforce (allowlist), proxy in boxen-egress" "$(cat "$SANDBOX/out")"
+assert_contains "--dry-run names the allowlist" "Egress:      enforce (allowlist), proxy in bxn-egress" "$(cat "$SANDBOX/out")"
 echo "20.11.1" > "$SANDBOX/ws/.nvmrc"
 init dry --dry-run
 assert_contains "an old pinned Node is called out" "pins Node 20.11.1" "$(cat "$SANDBOX/out")"
@@ -209,8 +209,8 @@ unset FAKE_INCUS_FAIL_EXEC
 cleanup_failed
 assert_eq "a failure after locking keeps its error status" "1" "$RC"
 assert_eq "confirmed deletion removes the failed container" "no" "$([[ -d "$FAKE_INCUS_STATE/instances/failed" ]] && echo yes || echo no)"
-assert_contains "confirmed deletion removes its proxy" "remove failed" "$(cat "$FAKE_INCUS_STATE/ctl/boxen-egress/calls.log")"
-assert_eq "its proxy registration is gone" "no" "$([[ -d "$FAKE_INCUS_STATE/ctl/boxen-egress/failed" ]] && echo yes || echo no)"
+assert_contains "confirmed deletion removes its proxy" "remove failed" "$(cat "$FAKE_INCUS_STATE/ctl/bxn-egress/calls.log")"
+assert_eq "its proxy registration is gone" "no" "$([[ -d "$FAKE_INCUS_STATE/ctl/bxn-egress/failed" ]] && echo yes || echo no)"
 init failed
 assert_eq "the same name can be built again" "0" "$RC"
 
@@ -220,7 +220,7 @@ init failed
 unset FAKE_EGRESS_CTL_FAIL
 cleanup_failed owned
 assert_eq "failure inside the lock keeps its error status" "1" "$RC"
-assert_contains "cleanup reuses a lock held by the failed builder" "remove failed" "$(cat "$FAKE_INCUS_STATE/ctl/boxen-egress/calls.log")"
+assert_contains "cleanup reuses a lock held by the failed builder" "remove failed" "$(cat "$FAKE_INCUS_STATE/ctl/bxn-egress/calls.log")"
 assert_eq "cleanup releases the builder's lock" "no" "$([[ -d "$BOXEN_LOCK_DIR" ]] && echo yes || echo no)"
 
 fresh
@@ -230,7 +230,7 @@ init failed
 cleanup_failed
 unset FAKE_INCUS_FAIL_EXEC FAKE_INCUS_FAIL_CALL
 assert_eq "failed deletion keeps the container" "yes" "$([[ -d "$FAKE_INCUS_STATE/instances/failed" ]] && echo yes || echo no)"
-assert_eq "failed deletion keeps its proxy registration" "yes" "$([[ -d "$FAKE_INCUS_STATE/ctl/boxen-egress/failed" ]] && echo yes || echo no)"
+assert_eq "failed deletion keeps its proxy registration" "yes" "$([[ -d "$FAKE_INCUS_STATE/ctl/bxn-egress/failed" ]] && echo yes || echo no)"
 
 echo "Supabase preset follows Tailscale in both allowlist modes"
 cp "$REPO_ROOT/plugins/55-supabase-serve.sh" "$SANDBOX/repo/plugins/55-supabase-serve.sh"

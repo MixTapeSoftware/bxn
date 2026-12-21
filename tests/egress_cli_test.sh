@@ -51,7 +51,7 @@ eg() { bash "$SANDBOX/repo/bxn" egress "$@"; }
 run() { OUT="$(eg "$@" 2>&1)" && RC=0 || RC=$?; }
 cfg() { cat "$FAKE_INCUS_STATE/instances/$1/config/$2" 2>/dev/null; }
 status() { cat "$FAKE_INCUS_STATE/instances/$1/status"; }
-E=boxen-egress
+E=bxn-egress
 gen_of() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/current"; }
 gen_file() { cat "$FAKE_INCUS_STATE/ctl/$E/$1/gens/$(gen_of "$1")/$2"; }
 calls_since() { tail -n +"$(( $1 + 1 ))" "$FAKE_INCUS_STATE/calls.log"; }
@@ -315,7 +315,7 @@ assert_eq "bulk refresh releases its lock" "no" "$([[ -d "$BOXEN_LOCK_DIR" ]] &&
 echo "ls and log"
 run ls
 assert_contains "ls lists box" "box" "$OUT"
-assert_contains "with its proxy" "boxen-egress:10000" "$OUT"
+assert_contains "with its proxy" "bxn-egress:10000" "$OUT"
 assert_not_contains "a settled proxy has no note" "older proxies still run" "$OUT"
 echo stopping > "$FAKE_INCUS_STATE/ctl/$E/box/listening"
 run ls
@@ -423,13 +423,13 @@ mv "$w" "$w.saved"
 gen="$(gen_of box)"
 run upload-cap box off
 assert_eq "an egress container without the upload watch takes no cap" "1" "$RC"
-assert_contains "saying why and what to run" "boxen-egress runs an older proxy build, without the upload watch, so no limit or cap applies to box yet. Update it first: bxn egress refresh --all" "$OUT"
+assert_contains "saying why and what to run" "bxn-egress runs an older proxy build, without the upload watch, so no limit or cap applies to box yet. Update it first: bxn egress refresh --all" "$OUT"
 assert_eq "the cap stays as it was" "on" "$(cfg box user.boxen.egress.upload-cap)"
 run upload-limit box github.com 5G
 assert_eq "nor a limit" "1" "$RC"
 assert_eq "so its proxy is as it was" "$gen" "$(gen_of box)"
 run upload-limit box
-assert_contains "the list says nothing is counted" "Upload watch: not running. boxen-egress runs an older proxy build, so nothing below is counted or cut (bxn egress refresh --all)." "$OUT"
+assert_contains "the list says nothing is counted" "Upload watch: not running. bxn-egress runs an older proxy build, so nothing below is counted or cut (bxn egress refresh --all)." "$OUT"
 mv "$w.saved" "$w"
 incus launch img plainbox -p default >/dev/null
 run upload-cap plainbox on
@@ -490,7 +490,7 @@ assert_not_contains "a current egress container has no note" "older proxy build"
 old="$(cfg $E user.boxen.egress.version)"
 echo "# a newer build" >> "$SANDBOX/repo/egress/boxen-proxy-run"
 run ls
-assert_contains "ls says when the egress container is out of date" "boxen-egress runs an older proxy build: bxn egress refresh --all" "$(grep '^abox ' <<< "$OUT")"
+assert_contains "ls says when the egress container is out of date" "bxn-egress runs an older proxy build: bxn egress refresh --all" "$(grep '^abox ' <<< "$OUT")"
 assert_not_contains "and only that: its proxies still match" "since applied" "$OUT"
 FAKE_INCUS_FAIL_EXEC='install-mitmproxy' run refresh --all
 assert_eq "a failed update fails the refresh" "1" "$RC"
@@ -499,7 +499,7 @@ assert_eq "the old version stays recorded" "$old" "$(cfg $E user.boxen.egress.ve
 gen="$(gen_of abox)"
 run refresh abox
 assert_eq "refresh updates it" "0" "$RC"
-assert_contains "reinstalling the proxy" "Updating the proxy in boxen-egress" "$OUT"
+assert_contains "reinstalling the proxy" "Updating the proxy in bxn-egress" "$OUT"
 assert_contains "and moves the container to it, keeping open connections" "abox: allowed; open connections keep running" "$OUT"
 assert_eq "through a new generation" "$((gen + 1))" "$(gen_of abox)"
 assert_contains "the new scripts go in" "# a newer build" "$(cat "$FAKE_INCUS_STATE/instances/$E/root/root/boxen-egress-payload/boxen-proxy-run" 2>/dev/null)"
