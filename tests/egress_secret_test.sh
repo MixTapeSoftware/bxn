@@ -229,6 +229,38 @@ assert_contains "a set names the way out" "bxn egress secret rm box <NAME>" "$OU
 run secret rm box LOST_TOKEN
 assert_eq "which finishes the lockdown" "0 RUNNING reject" "$RC $(incus list "^box$" --format csv --columns s) $(cfg box devices.eth0.security.acls.default.egress.action)"
 
+echo "a container whose build was abandoned"
+# It may still have build-time sudo, so nothing in bxn starts it
+# (boxen.build): a change is applied to its proxy and card, and it stays
+# stopped.
+state_of() { echo "$(incus list "^$1$" --format csv --columns s) $(cfg "$1" devices.eth0.security.acls.default.egress.action)"; }
+abandon() { incus config set "$1" user.boxen.build=running user.boxen.builder=99999999@gone; }
+make_box left 10.201.0.61
+eg mode left off >/dev/null 2>&1
+run_in "v" secret set left TOKEN github.com
+abandon left
+incus stop left >/dev/null
+incus config set left user.boxen.egress=enforce
+run_in "v" secret set left OTHER_TOKEN github.com
+assert_eq "a set is refused" "1" "$RC"
+assert_not_contains "without saying to start it, its card open" "incus start" "$OUT"
+assert_contains "but that its build didn't finish" "left's build didn't finish" "$OUT"
+run secret rm left TOKEN
+assert_eq "a secret can still be removed" "0" "$RC"
+assert_eq "its value is gone" "no" "$(compgen -G "$CTL/left/secret.TOKEN.*" >/dev/null && echo yes || echo no)"
+assert_eq "and its binding" "" "$(cat "$CTL/left/gens/$(gen_of left)/secrets" 2>/dev/null | grep ' TOKEN ' || true)"
+assert_eq "with left locked, and still stopped" "STOPPED reject" "$(state_of left)"
+assert_contains "saying so" "left: locked, and it stays stopped: its build didn't finish" "$OUT"
+assert_eq "it won't start with the host either" "false" "$(cfg left boot.autostart)"
+run secret rm left NEVER_SET
+assert_eq "nor does removing a name it never had start it" "0 STOPPED reject" "$RC $(state_of left)"
+run allow left h.example
+assert_eq "nor any other change" "0 STOPPED reject" "$RC $(state_of left)"
+assert_contains "which its proxy gets" "h.example" "$(cat "$CTL/left/gens/$(gen_of left)/hosts")"
+incus config set left user.boxen.build=done
+run refresh left
+assert_eq "once the build is recorded as done, a refresh finishes the lockdown" "0 RUNNING reject none" "$RC $(state_of left) $(cfg left user.boxen.egress.transition)"
+
 echo "a name ~/.zshenv already exports"
 zshenv="$FAKE_INCUS_STATE/instances/box/root/home/$(id -un)/.zshenv"
 mkdir -p "$(dirname "$zshenv")"

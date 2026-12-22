@@ -183,6 +183,7 @@ say_result() {
     widened) log "$1: allowed; open connections keep running" ;;
     tightened) log "$1: narrowed; its open connections through the proxy ended" ;;
     locked) log "$1: locked; it restarted on a new address, so no old connection survives" ;;
+    held) warn "$1: locked, and it stays stopped: its build didn't finish. Delete it: bxn rm $1" ;;
     *) log "$1: $2" ;;
   esac
 }
@@ -694,10 +695,13 @@ need_allowlist() {
 
 # A lockdown that didn't finish leaves its container stopped, maybe with its
 # card still open, and only the lockdown may start it (bxn's behind_barrier),
-# so this never says to. A barrier that can't be read counts as one.
+# so this never says to. A barrier that can't be read counts as one. Nor does
+# it for a build that didn't finish, which nothing in bxn starts.
 need_running() {
-  local c="$1" t
+  local c="$1" t why
   egress_running "$c" && return 0
+  why="$(build_unstartable "$c")"
+  [[ -z "$why" ]] || error "$why"
   t="$(incus config get "$c" user.boxen.egress.transition 2>/dev/null)" || t=unknown
   [[ -z "$t" || "$t" == none ]] ||
     error "$c is partway through turning its allowlist on, so it stays stopped. Finish it: bxn egress refresh $c. If that stops at a secret with no value stored, remove the secret: bxn egress secret rm $c <NAME>"

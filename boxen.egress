@@ -927,6 +927,11 @@ egress_lockdown() {
   # 6. A verified proxy under the new policy.
   egress_apply "$agent" >/dev/null || error "Could not start $agent's proxy; it stays stopped"
 
+  # An abandoned build may still hold build-time sudo, so nothing in bxn
+  # starts it (boxen.build). It is locked by now, and it stays behind the
+  # barrier, so it won't start with the host either.
+  if egress_build_abandoned "$agent"; then return 0; fi
+
   # 7. Start. 8. Commit.
   incus start "$agent" >/dev/null || error "Could not start $agent; it's locked and stopped"
   egress_commit "$agent"
@@ -1024,6 +1029,7 @@ egress_converge() {
       fi ) >&2 || guest=3
   fi
   if [[ "$was_locked" == 1 && "$r" == unchanged ]]; then r=locked; fi
+  if [[ "$r" == locked ]] && egress_build_abandoned "$agent" && ! egress_running "$agent"; then r=held; fi
   echo "$r"
   return "$guest"
 }
