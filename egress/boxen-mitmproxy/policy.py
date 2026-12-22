@@ -9,6 +9,8 @@
 #   config.yaml  resolver_addresses, deny_ranges, allow_ranges, exit_timeout,
 #                max_concurrent_connect_tunnels, deny_message_extra, and
 #                allow_missing_role (always true; bxn uses no client roles).
+#                upstream_ca_file is for tests: a CA to trust, besides certifi's,
+#                for servers a secret's host is decrypted for. bxn writes none.
 #
 # Decisions carry smokescreen's reasons word for word, since the ctl's check
 # matches on them.
@@ -30,7 +32,8 @@ NO_HOST = "Destination host cannot be determined"
 _ACL_KEYS = {"version", "services", "default"}
 _RULE_KEYS = {"project", "action", "allowed_domains", "name"}
 _CONFIG_KEYS = {"allow_missing_role", "exit_timeout", "max_concurrent_connect_tunnels",
-                "resolver_addresses", "deny_ranges", "allow_ranges", "deny_message_extra"}
+                "resolver_addresses", "deny_ranges", "allow_ranges", "deny_message_extra",
+                "upstream_ca_file"}
 
 _DURATION = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
@@ -56,6 +59,7 @@ class Policy:
     exit_timeout: float = 0.0
     max_tunnels: int = 0
     deny_extra: str = ""
+    upstream_ca: str = ""
 
     def decide(self, host: str) -> Decision:
         """The allowlist's decision for a destination host, before its
@@ -188,4 +192,5 @@ def load(acl_path: str, config_path: str) -> Policy:
         exit_timeout=duration(cfg["exit_timeout"]) if cfg.get("exit_timeout") else 0.0,
         max_tunnels=max_tunnels,
         deny_extra=str(cfg.get("deny_message_extra") or ""),
+        upstream_ca=str(cfg.get("upstream_ca_file") or ""),
     )

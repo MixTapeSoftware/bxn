@@ -52,7 +52,7 @@ trap cleanup EXIT
 
 sudo install -d /usr/local/libexec/boxen
 sudo sh "$REPO/egress/install-mitmproxy.sh" "$REPO/egress/mitmproxy-requirements.txt" \
-  "$REPO"/egress/boxen-mitmproxy/{main,addon,names,policy,uploads}.py || { echo "the proxy didn't install"; exit 1; }
+  "$REPO"/egress/boxen-mitmproxy/{main,addon,names,placeholders,policy,uploads}.py || { echo "the proxy didn't install"; exit 1; }
 sudo install -m755 "$REPO/egress/boxen-proxy-run" /usr/local/libexec/boxen/
 sudo install -m755 "$REPO/egress/boxen-egress-ctl" "$CTL"
 command -v jq >/dev/null || sudo install -m755 "$JQ" /usr/local/bin/jq

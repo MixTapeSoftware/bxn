@@ -18,7 +18,9 @@
 #   gen <agent> <mode> <policy-id>   write a new generation from hosts on stdin,
 #                                    and the upload watch's lines "upload-cap
 #                                    on|off" and "upload-limit <host>|default
-#                                    <bytes>|off"; prints its number
+#                                    <bytes>|off", and secrets' lines "secret
+#                                    <NAME> <placeholder> <rev> <host>..."; prints
+#                                    its number
 #   check <agent> <gen>              probe a check copy of it on a private port
 #   widen <agent> <gen> [--force]    start it; older generations drain
 #   tighten <agent> <gen>            start it; older generations end now
@@ -29,9 +31,17 @@
 #                                    change should have ended still runs,
 #                                    whatever current is)
 #   hosts <agent>                    the hosts the current generation allows
+#   secrets <agent>                  the current generation's secrets: "<NAME>
+#                                    <host>..." per line, never a value
+#   secret-set <agent> <NAME> <rev>  store a secret's value, read from stdin
+#   secret-rm <agent> <NAME> [<rev>] forget that value, or every one of NAME
+#   ca <agent>                       the agent's proxy certificate authority, as
+#                                    PEM, made on first use; its key stays here
 #   log <agent> [<since>]            decisions as TSV: time host port decision reason gen;
 #                                    decision name-mismatch is the TLS name check's,
-#                                    large-upload and upload-cut the upload watch's
+#                                    large-upload and upload-cut the upload watch's,
+#                                    secret-refused a placeholder sent where it
+#                                    mustn't go
 #   uploads <agent> [<since>]        bytes sent per host, from closed tunnels, as
 #                                    TSV: host bytes tunnels, largest first
 #   boot                             at boot: start each agent's current generation
@@ -39,6 +49,14 @@ set -euo pipefail
 
 ETC=/etc/boxen-egress
 LIB=/usr/local/libexec/boxen
+# Secret values and each agent's certificate authority, where systemd's
+# ImportCredential finds them: boxen.<agent>.ca and
+# boxen.<agent>.secret.<NAME>.<rev>. Each value is kept under its revision,
+# and a generation loads the revision it was made with: one started again
+# (by boot, say) after a newer value was stored never sends that value to
+# its own, older hosts. Agent names hold no dot, so one agent's glob never
+# matches another's.
+CREDSTORE=/etc/credstore
 UNITS=/etc/systemd/system
 ACK_SOCK=/run/boxen-egress-ack.sock
 MAX_DRAINING=6
@@ -57,6 +75,11 @@ AGENT_MEMORY=1G
 die() { echo "boxen-egress-ctl: $*" >&2; exit 1; }
 valid_agent() { [[ "$1" =~ ^[a-zA-Z][a-zA-Z0-9-]{0,62}$ ]] || die "bad agent name: $1"; }
 valid_gen() { [[ "$1" =~ ^[0-9]+$ ]] || die "bad generation: $1"; }
+# A secret's name is an environment variable's; its placeholder is bxn's.
+valid_secret() { [[ "$1" =~ ^[A-Z_][A-Z0-9_]{0,63}$ ]] || die "bad secret name: $1"; }
+secret_file() { echo "$CREDSTORE/boxen.$1.secret.$2.$3"; }
+valid_rev() { [[ "$1" =~ ^[0-9a-f]{8,64}$ ]] || die "bad secret revision: $1"; }
+ca_file() { echo "$CREDSTORE/boxen.$1.ca"; }
 # Lowercase punycode hostnames, a wildcard only as a leading "*.", and a last
 # label that starts with a letter, so no IP address passes.
 valid_host() {
@@ -70,6 +93,18 @@ check_unit() { echo "boxen-check_$1@$2.service"; }
 agent_slice() { printf 'boxen-agent_%s.slice\n' "$(systemd-escape "$1")"; }
 current() { cat "$(agent_dir "$1")/current" 2>/dev/null || echo none; }
 set_current() { echo "$2" > "$(agent_dir "$1")/current.new" && mv "$(agent_dir "$1")/current.new" "$(agent_dir "$1")/current"; }
+# The same, for an answer the host picks widen or tighten by. "none" there
+# means nothing is allowed or bound, so nothing can have been taken away: only
+# a record that says so may give it, never one that can't be read.
+read_current() {
+  local f cur
+  f="$(agent_dir "$1")/current"
+  [[ -e "$f" ]] || { echo none; return 0; }
+  cur="$(cat "$f" 2>/dev/null)" || cur=""
+  [[ "$cur" == none || ( "$cur" =~ ^[0-9]+$ && -d "$(gen_dir "$1" "$cur")" ) ]] ||
+    die "could not read $1's current generation"
+  echo "$cur"
+}
 # The probe must get the default decision, so no allowlist may name it.
 names_probe() { [[ "$1" == "$PROBE_HOST" ]] || { [[ "$1" == \*.* ]] && [[ "$PROBE_HOST" == *"${1#\*}" ]]; }; }
 
@@ -256,7 +291,8 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 LimitNOFILE=4096
 LogRateLimitIntervalSec=30s
-LogRateLimitBurst=2000"
+LogRateLimitBurst=2000
+ImportCredential=boxen.$agent.*"
   cat > "$UNITS/boxen-gen_$agent@.service" <<EOF
 [Unit]
 Description=bxn egress: $agent's proxy, generation %i
@@ -279,7 +315,8 @@ EOF
 }
 
 cmd_gen() {
-  local agent="$1" mode="$2" policy="$3" n d action host hosts=() deny r w key val extra cap=off limits=""
+  local agent="$1" mode="$2" policy="$3" n d action host hosts=() deny r w key val extra cap=off limits="" \
+    secrets="" name ph rev sh h
   valid_agent "$agent"
   [[ -d "$(agent_dir "$agent")/gens" ]] || die "unknown agent: $agent"
   [[ "$policy" =~ ^[0-9a-f]{8,64}$ ]] || die "bad policy id: $policy"
@@ -295,6 +332,21 @@ cmd_gen() {
         { [[ "$key" == default ]] || valid_host "$key"; } &&
           [[ -z "$extra" && ( "$val" == off || "$val" =~ ^[1-9][0-9]{0,17}$ ) ]] || die "bad upload limit: $host"
         limits+="$key $val"$'\n' ;;
+      "secret "*)
+        # secret <NAME> <placeholder> <rev> <host>...: the proxy swaps the
+        # placeholder for the stored value on requests to these hosts only.
+        # rev changes when the value does, so a new value makes a new
+        # generation; the generation records the name, placeholder and rev,
+        # and loads the value stored under that rev.
+        read -r w name ph rev sh <<< "$host"
+        valid_secret "$name"
+        [[ "$ph" =~ ^bxn-secret-[0-9a-f]{40}$ && "$rev" =~ ^[0-9a-f]{8,64}$ && -n "$sh" ]] || die "bad secret line for $name"
+        for h in $sh; do
+          valid_host "$h" && [[ "$h" != \** ]] || die "bad host for secret $name: $h"
+        done
+        [[ -s "$(secret_file "$agent" "$name" "$rev")" ]] ||
+          die "no value stored for $agent's secret $name; set it again on the host: bxn egress secret set $agent $name $sh (that needs $agent running; if it's stopped, remove the secret first: bxn egress secret rm $agent $name)"
+        secrets+="$name $ph $rev $sh"$'\n' ;;
       *)
         valid_host "$host" || die "bad hostname: $host"
         names_probe "$host" && die "$host is reserved for the proxy's own check; leave it out"
@@ -331,6 +383,11 @@ cmd_gen() {
   } > "$d/config.yaml"
   echo "$mode" > "$d/mode"
   echo "$policy" > "$d/policy"
+  # A generation that decrypts for a secret needs the agent's authority.
+  if [[ -n "$secrets" ]]; then
+    ensure_ca "$agent" || { rm -rf "$d"; die "could not make $agent's certificate authority"; }
+    printf '%s' "$secrets" > "$d/secrets"
+  fi
   # The upload watch's limits and cap (egress/boxen-mitmproxy/uploads.py).
   if [[ -n "$limits" ]]; then
     printf '%s' "$limits" > "$d/upload-limits"
@@ -345,6 +402,109 @@ cmd_gen() {
     rm -rf "$(gen_dir "$agent" "$g")"
   done
   echo "$n"
+}
+
+# The agent's certificate authority, made with mitmproxy's own helper the
+# first time a generation or the host needs it. Its key never leaves here.
+ensure_ca() {
+  local agent="$1" f tmp
+  f="$(ca_file "$agent")"
+  [[ -s "$f" ]] && return 0
+  install -d -m 700 "$CREDSTORE"
+  tmp="$(mktemp -d)"
+  if ! "$LIB/mitmproxy/venv/bin/python" -I -c 'import sys
+from pathlib import Path
+from mitmproxy.certs import CertStore
+CertStore.create_store(Path(sys.argv[1]), "mitmproxy", 2048, organization="bxn", cn="bxn egress " + sys.argv[2])' \
+      "$tmp" "$agent" </dev/null >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  install -m 600 "$tmp/mitmproxy-ca.pem" "$f.new" && mv "$f.new" "$f"
+  rm -rf "$tmp"
+}
+
+# Deletes the values the current generation doesn't bind, once a change has
+# made it current: a secret removed (its rm may have stopped before
+# secret-rm), or one whose set stopped before its record. Generations still
+# draining took their values when they started; boot starts only the current
+# one. So the store holds nothing that nothing will use.
+# Fails, naming them, when some can't be deleted; the others still go.
+prune_secrets() {
+  local agent="$1" cur f name bound="" b left=""
+  cur="$(current "$agent")"
+  [[ "$cur" == none ]] && return 0
+  b="$(gen_dir "$agent" "$cur")/secrets"
+  # No file: the generation binds nothing. One that can't be read stops the
+  # prune, so an error never reads as "binds nothing" and deletes them all.
+  if [[ -e "$b" ]]; then
+    bound="$(awk '{ print $1 "." $3 }' < "$b")" || return 0
+  fi
+  for f in "$CREDSTORE"/boxen."$agent".secret.*; do
+    [[ -e "$f" ]] || continue
+    name="${f##*.secret.}"
+    # Matched in the shell, not through a pipe: grep -q can end before the
+    # writer has, and under pipefail that would read as no match. Names are
+    # capitals, digits and _, and revisions hex, so nothing in one is a
+    # pattern. A value under any other revision is one no generation from
+    # now on will load.
+    [[ $'\n'"$bound"$'\n' == *$'\n'"$name"$'\n'* ]] || rm -f "$f" 2>/dev/null || left+=" $name"
+  done
+  [[ -z "$left" ]] || { echo "$left"; return 1; }
+}
+
+# The end of a change whose new generation serves. The change went through, so
+# a failure here is said, never returned: the host would take it for a change
+# that didn't, and put a looser mode's record back while the proxy runs it.
+finish_change() {
+  local agent="$1" gen="$2" left
+  rm -f "$(stopping_file "$agent")" ||
+    echo "boxen-egress-ctl: $agent/$gen serves, but its record of the generations it replaced could not be deleted; the next change tries again" >&2
+  left="$(prune_secrets "$agent")" ||
+    echo "boxen-egress-ctl: $agent/$gen serves, but stored secret values nothing uses any more could not be deleted:$left; the next change tries again" >&2
+}
+
+# The certificate the agent's container trusts, without its key.
+cmd_ca() {
+  valid_agent "$1"
+  [[ -d "$(agent_dir "$1")" ]] || die "unknown agent: $1"
+  ensure_ca "$1" || die "could not make $1's certificate authority"
+  awk '/-----BEGIN CERTIFICATE-----/ { p = 1 } p { print } /-----END CERTIFICATE-----/ { exit }' "$(ca_file "$1")"
+}
+
+# A secret's value arrives on stdin, never as an argument, and is stored
+# where only root reads it. One trailing newline is dropped, so echo works.
+cmd_secret_set() {
+  local agent="$1" name="$2" rev="$3" v f LC_ALL=C
+  valid_agent "$agent"; valid_secret "$name"; valid_rev "$rev"
+  [[ -d "$(agent_dir "$agent")" ]] || die "unknown agent: $agent"
+  v="$(cat)"
+  # Sent in an HTTP header, so printable ASCII only: no line breaks.
+  [[ -n "$v" && ${#v} -le 8192 && "$v" =~ ^[[:print:]]+$ ]] ||
+    die "a secret's value is 1 to 8192 printable ASCII characters, on one line"
+  install -d -m 700 "$CREDSTORE"
+  f="$(secret_file "$agent" "$name" "$rev")"
+  ( umask 077; printf '%s' "$v" > "$f.new" ) && mv "$f.new" "$f" || die "could not store $agent's secret $name"
+}
+
+cmd_secret_rm() {
+  valid_agent "$1"; valid_secret "$2"
+  if [[ -n "${3:-}" ]]; then
+    valid_rev "$3"
+    rm -f "$(secret_file "$1" "$2" "$3")"
+  else
+    rm -f "$CREDSTORE/boxen.$1.secret.$2".*
+  fi
+}
+
+cmd_secrets() {
+  local cur
+  valid_agent "$1"
+  cur="$(read_current "$1")" || exit 1
+  [[ "$cur" == none ]] && return 0
+  # No file: the generation binds nothing.
+  [[ -e "$(gen_dir "$1" "$cur")/secrets" ]] || return 0
+  awk 'NF >= 4 { printf "%s", $1; for (i = 4; i <= NF; i++) printf " %s", $i; print "" }' "$(gen_dir "$1" "$cur")/secrets"
 }
 
 # The probe's decision record, from one unit's journal since a cursor.
@@ -462,7 +622,7 @@ cmd_widen() {
   set_stopping "$agent" "$gen $(current "$agent")"
   set_current "$agent" "$gen"
   for g in $old; do systemctl kill --kill-whom=main --signal=SIGTERM "$(gen_unit "$agent" "$g")" 2>/dev/null || true; done
-  rm -f "$(stopping_file "$agent")"
+  finish_change "$agent" "$gen"
 }
 
 cmd_tighten() {
@@ -493,7 +653,7 @@ cmd_tighten() {
   left="$(stopping_left "$agent" | tr '\n' ' ')"
   [[ -z "${left// /}" ]] ||
     die "tighten $agent/$gen: it serves, but old generations still run: $left; status says stopping until a later command stops them"
-  rm -f "$(stopping_file "$agent")"
+  finish_change "$agent" "$gen"
 }
 
 # Ends every generation and confirms none is left.
@@ -527,6 +687,9 @@ cmd_remove() {
     "$UNITS/boxen-gen_$agent@.service" "$UNITS/boxen-check_$agent@.service"
   systemctl daemon-reload
   rm -rf "$(agent_dir "$agent")"
+  # Its secrets and its authority. The name is checked, so the glob can't
+  # reach another agent's.
+  rm -f "$CREDSTORE"/boxen."$agent".*
 }
 
 # agent port current-gen current-policy current-mode listening active-gens
@@ -551,7 +714,7 @@ cmd_status() {
 cmd_hosts() {
   local cur
   valid_agent "$1"
-  cur="$(current "$1")"
+  cur="$(read_current "$1")" || exit 1
   [[ "$cur" == none ]] && return 0
   awk '/^  allowed_domains:/ {d=1; next} d && /^    - / {h=$2; gsub(/"/, "", h); print h; next} {d=0}' \
     "$(gen_dir "$1" "$cur")/acl.yaml"
@@ -583,7 +746,7 @@ cmd_log() {
       | (._SYSTEMD_UNIT | capture("@(?<g>[0-9]+)\\.service$").g // "-") as $gen
       | (.MESSAGE | strings
          | select(contains("CANONICAL-PROXY-DECISION") or contains("BOXEN-TLS-NAME-CHECK")
-                  or contains("BOXEN-UPLOAD-LIMIT"))
+                  or contains("BOXEN-UPLOAD-LIMIT") or contains("BOXEN-SECRET-REFUSED"))
          | (try fromjson catch null)) as $m
       | select($m != null)
       | if $m.msg == "BOXEN-TLS-NAME-CHECK" then
@@ -595,6 +758,7 @@ cmd_log() {
               ((if $m.reason == "mismatch" then "TLS name was " + ($m.tls_name | clean(253))
                 elif $m.reason == "no_name" then "TLS handshake named no host"
                 elif $m.reason == "not_tls" then "not TLS"
+                elif $m.reason == "host_mismatch" then "request named " + ($m.tls_name | clean(253))
                 else "malformed TLS handshake" end)
                + (if $m.enforced == true then "; closed" else "; let through (report)" end)),
               $gen ]
@@ -611,6 +775,13 @@ cmd_log() {
                + "; limit " + ($m.limit_bytes | size)
                + (if $key != "" and $key != $h then " (" + $key + ")" else "" end)
                + (if $m.cut == true then "; cut" else "; let through" end)),
+              $gen ]
+        elif $m.msg == "BOXEN-SECRET-REFUSED" then
+          ($m.connect_host | clean(300)) as $h
+          | [ ($m.time // "-"), $h,
+              ($m.connect_port | clean(5) | if test("^[0-9]+$") then . else "-" end),
+              "secret-refused",
+              ("placeholder for " + ($m.secret | clean(64)) + " " + ($m.reason | clean(80)) + "; refused"),
               $gen ]
         elif $m.msg == "CANONICAL-PROXY-DECISION" then
           ($m.requested_host | clean(300)) as $hp
@@ -678,6 +849,10 @@ case "$c" in
   remove) [[ $# -eq 1 ]] || die "usage: remove <agent>"; cmd_remove "$@" ;;
   status) cmd_status "$@" ;;
   hosts) [[ $# -eq 1 ]] || die "usage: hosts <agent>"; cmd_hosts "$@" ;;
+  secrets) [[ $# -eq 1 ]] || die "usage: secrets <agent>"; cmd_secrets "$@" ;;
+  secret-set) [[ $# -eq 3 ]] || die "usage: secret-set <agent> <NAME> <rev> < value"; cmd_secret_set "$@" ;;
+  secret-rm) [[ $# -eq 2 || $# -eq 3 ]] || die "usage: secret-rm <agent> <NAME> [<rev>]"; cmd_secret_rm "$@" ;;
+  ca) [[ $# -eq 1 ]] || die "usage: ca <agent>"; cmd_ca "$@" ;;
   log) [[ $# -ge 1 ]] || die "usage: log <agent> [<since>]"; cmd_log "$@" ;;
   uploads) [[ $# -ge 1 ]] || die "usage: uploads <agent> [<since>]"; cmd_uploads "$@" ;;
   boot) cmd_boot ;;

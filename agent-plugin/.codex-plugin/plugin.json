@@ -1,6 +1,6 @@
 {
   "name": "bxn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Teaches Codex to drive Boxen (bxn) on the host: boxes, their egress allowlists, and what can reach what.",
   "author": {
     "name": "MixTape Software"

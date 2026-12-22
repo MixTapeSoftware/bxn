@@ -5,6 +5,7 @@
 # plain HTTP, the inherited socket with its ack, and draining on SIGTERM.
 # Run: python -m unittest discover -s egress/boxen-mitmproxy (with mitmproxy).
 
+import base64
 import json
 import os
 import signal
@@ -21,10 +22,18 @@ from cryptography.hazmat.primitives import serialization
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAIN = os.path.join(HERE, "main.py")
+# The agent's certificate authority, made as boxen-egress-ctl makes it.
+AGENT_CA = ""
+AGENT_CA_CERT = ""
+# The echo server's authority, for the proxy to trust upstream when it decrypts.
+UPSTREAM_CA = ""
+PH = "bxn-secret-" + "a" * 40
+PH2 = "bxn-secret-" + "b" * 40
 
 ACL = 'version: v1\nservices: []\ndefault:\n  project: bxn\n  action: {action}\n  allowed_domains:\n    - "localhost"\n'
 CONFIG = ('allow_missing_role: true\nexit_timeout: {exit}\nmax_concurrent_connect_tunnels: 1024\n'
-          '{allow}deny_message_extra: "Blocked by the bxn allowlist for box. On the host: bxn egress log box"\n')
+          '{allow}deny_message_extra: "Blocked by the bxn allowlist for box. On the host: bxn egress log box"\n'
+          'upstream_ca_file: "{upstream}"\n')
 
 
 def text(path):
@@ -80,9 +89,10 @@ class Echo:
                         return
                     head += chunk
                 head, body = head.split(b"\r\n\r\n", 1)
-                n = 0
+                n, seen = 0, {}
                 for line in head.split(b"\r\n")[1:]:
                     k, _, v = line.partition(b":")
+                    seen[k.strip().lower().decode()] = v.strip().decode()
                     if k.strip().lower() == b"content-length":
                         n = int(v)
                 while len(body) < n:
@@ -90,7 +100,14 @@ class Echo:
                     if not chunk:
                         return
                     body += chunk
-                out = json.dumps({"body_bytes": len(body)}).encode()
+                if "upgrade" in seen:
+                    self.upgraded(t, seen["upgrade"], body)
+                    return
+                out = {"body_bytes": len(body)}
+                for k in ("authorization", "x-api-key"):
+                    if k in seen:
+                        out[k] = seen[k]
+                out = json.dumps(out).encode()
                 t.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(out), out))
         except (OSError, ssl.SSLError):
             pass
@@ -98,21 +115,48 @@ class Echo:
             c.close()
 
 
+    def upgraded(self, t, protocol, early):
+        """Switches protocols, then answers each read with how many bytes
+        have come since, in one WebSocket frame."""
+        t.sendall(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n" % protocol.encode())
+        total = len(early)
+        while chunk := t.recv(65536):
+            total += len(chunk)
+            t.sendall(b"\x82\x08" + total.to_bytes(8, "big"))
+
+
 class Proxy:
     """One generation, started as boxen-proxy-run starts it."""
 
     def __init__(self, d, action="enforce", name_check="enforce", limits=None, cap="off",
-                 allow_loopback=True, exit_timeout="3h", inherit=None):
+                 allow_loopback=True, exit_timeout="3h", inherit=None, secrets=None, ca=True):
         self.d = d
         acl = os.path.join(d, f"acl-{action}.yaml")
         cfg = os.path.join(d, f"config-{action}.yaml")
         with open(acl, "w") as f:
             f.write(ACL.format(action=action))
         with open(cfg, "w") as f:
-            f.write(CONFIG.format(exit=exit_timeout, allow='allow_ranges:\n  - "127.0.0.0/8"\n' if allow_loopback else ""))
+            f.write(CONFIG.format(exit=exit_timeout, upstream=UPSTREAM_CA,
+                                  allow='allow_ranges:\n  - "127.0.0.0/8"\n' if allow_loopback else ""))
         env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and not k.startswith(("EINHORN", "BOXEN"))}
         env["BOXEN_TLS_NAME_CHECK"] = name_check
         env["BOXEN_UPLOAD_CAP"] = cap
+        if secrets:
+            # As boxen-proxy-run and systemd's ImportCredential pass them: the
+            # generation's secrets file, and the values and authority in a
+            # credentials directory.
+            creds = tempfile.mkdtemp(dir=d)
+            bindings = os.path.join(d, f"secrets-{time.monotonic_ns()}")
+            with open(bindings, "w") as f:
+                for name, ph, value, hosts in secrets:
+                    f.write(f"{name} {ph} 0123456789abcdef {' '.join(hosts)}\n")
+                    if value is not None:
+                        with open(os.path.join(creds, f"boxen.box.secret.{name}.0123456789abcdef"), "w") as v:
+                            v.write(value)
+            if ca:
+                with open(os.path.join(creds, "boxen.box.ca"), "wb") as f, open(AGENT_CA, "rb") as src:
+                    f.write(src.read())
+            env.update(BOXEN_SECRETS=bindings, BOXEN_AGENT="box", CREDENTIALS_DIRECTORY=creds)
         if limits:
             p = os.path.join(d, "upload-limits")
             with open(p, "w") as f:
@@ -193,6 +237,20 @@ class Proxy:
         return 200, s
 
 
+def read_ack(ack):
+    """Takes a generation's ready ack whole before closing, so the proxy's
+    send can't fail on a closed socket and make it exit."""
+    c, _ = ack.accept()
+    with c:
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = c.recv(200)
+            if not chunk:
+                break
+            data += chunk
+    return data.decode()
+
+
 def tls(sock, name, ca=None):
     ctx = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
     return ctx.wrap_socket(sock, server_hostname=name)
@@ -212,8 +270,16 @@ def request(t, body=b""):
 class ProxyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        global AGENT_CA, AGENT_CA_CERT, UPSTREAM_CA
         cls.tmp = tempfile.TemporaryDirectory()
         cls.echo = Echo(cls.tmp.name)
+        UPSTREAM_CA = cls.echo.ca
+        from pathlib import Path
+        from mitmproxy.certs import CertStore
+        ca_dir = os.path.join(cls.tmp.name, "agent-ca")
+        CertStore.create_store(Path(ca_dir), "mitmproxy", 2048, organization="bxn", cn="bxn egress box")
+        AGENT_CA = os.path.join(ca_dir, "mitmproxy-ca.pem")
+        AGENT_CA_CERT = os.path.join(ca_dir, "mitmproxy-ca-cert.pem")
 
     @classmethod
     def tearDownClass(cls):
@@ -394,6 +460,281 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(rec["level"], "fatal")
         self.assertIn("version must be v1", rec["msg"])
 
+    def secret_proxy(self, **kw):
+        kw.setdefault("secrets", [("GH_TOKEN", PH, "ghp_real-value", ["localhost"]),
+                                  ("OTHER", PH2, "other-value", ["other.example"])])
+        return self.proxy(**kw)
+
+    def decrypted(self, p):
+        """A tunnel to localhost, as a client that trusts the agent's
+        authority, as the container does, sees it."""
+        status, s = p.connect("localhost", self.echo.port)
+        self.assertEqual(status, 200)
+        return tls(s, "localhost", AGENT_CA_CERT)
+
+    def ask(self, t, headers=b"", path=b"/", body=b""):
+        t.sendall(b"POST " + path + b" HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n" % len(body) +
+                  headers + b"\r\n" + body)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += t.recv(65536)
+        head, _, rest = data.partition(b"\r\n\r\n")
+        n = int(next(line.split(b":")[1] for line in head.split(b"\r\n") if line.lower().startswith(b"content-length")))
+        while len(rest) < n:
+            rest += t.recv(65536)
+        return int(head.split(b" ")[1]), rest.decode()
+
+    def test_secret_swapped_on_its_host(self):
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        status, body = self.ask(t, b"Authorization: Bearer " + PH.encode() + b"\r\n")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["authorization"], "Bearer ghp_real-value")
+        basic = base64.b64encode(b"x-access-token:" + PH.encode())
+        status, body = self.ask(t, b"Authorization: Basic " + basic + b"\r\n")
+        self.assertEqual(json.loads(body)["authorization"],
+                         "Basic " + base64.b64encode(b"x-access-token:ghp_real-value").decode())
+        status, body = self.ask(t, b"X-Api-Key: " + PH.encode() + b"\r\n")
+        self.assertEqual(json.loads(body)["x-api-key"], "ghp_real-value", "any header, not only Authorization")
+        status, body = self.ask(t)
+        self.assertNotIn("authorization", json.loads(body), "nothing is added to a request that has no placeholder")
+        t.close()
+        self.assertNotIn("ghp_real-value", text(p.log_path))
+
+    def test_secrets_work_with_the_name_check_off(self):
+        # egress mode off turns the name check off; a secret's host is still
+        # decrypted and its placeholder swapped, and a tunnel to it whose
+        # ClientHello names another host is relayed unread, unlogged.
+        p = self.secret_proxy(action="open", name_check="off")
+        t = self.decrypted(p)
+        status, body = self.ask(t, b"Authorization: Bearer " + PH.encode() + b"\r\n")
+        self.assertEqual(json.loads(body)["authorization"], "Bearer ghp_real-value")
+        t.close()
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "other.example")
+        self.assertEqual(request(t), {"body_bytes": 0})
+        t.close()
+        self.assertEqual(p.records("BOXEN-TLS-NAME-CHECK"), [])
+
+    def test_other_hosts_stay_opaque(self):
+        p = self.secret_proxy(secrets=[("GH_TOKEN", PH, "v", ["other.example"])])
+        status, s = p.connect("localhost", self.echo.port)
+        t = tls(s, "localhost", self.echo.ca)  # the echo server's own certificate: not decrypted
+        self.assertEqual(request(t), {"body_bytes": 0})
+        t.close()
+
+    def test_placeholder_refused_where_it_mustnt_go(self):
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        status, body = self.ask(t, b"Authorization: Bearer " + PH2.encode() + b"\r\n")
+        self.assertEqual(status, 403, "a secret bound to another host")
+        self.assertIn("OTHER", body)
+        status, body = self.ask(t, path=b"/?token=" + PH.encode())
+        self.assertEqual(status, 403, "a placeholder in a URL")
+        status, body = self.ask(t, b"Authorization: Bearer bxn-secret-" + b"c" * 40 + b"\r\n")
+        self.assertEqual(status, 200, "a placeholder this generation doesn't know passes, worth nothing")
+        t.close()
+        refused = p.records("BOXEN-SECRET-REFUSED")
+        self.assertEqual([(r["secret"], r["reason"]) for r in refused],
+                         [("OTHER", "sent to a host it isn't bound to"), ("GH_TOKEN", "in a URL")])
+
+    def test_request_must_name_the_tunnels_host(self):
+        # In every mode: report and off let a mismatched handshake through
+        # unread, but a decrypted request naming another host never gets the
+        # secret.
+        for action, mode in (("enforce", "enforce"), ("report", "report"), ("open", "off")):
+            p = self.secret_proxy(action=action, name_check=mode)
+            t = self.decrypted(p)
+            t.sendall(b"GET / HTTP/1.1\r\nHost: other.example\r\nAuthorization: Bearer " + PH.encode() + b"\r\n\r\n")
+            self.assertIn(b" 403 ", t.recv(4096), mode)
+            t.close()
+            r = p.records("BOXEN-TLS-NAME-CHECK")[0]
+            self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
+            p.stop()
+
+    def test_request_line_must_name_the_tunnels_host(self):
+        # HTTP/1.1's absolute form names a host in the request line too, and
+        # a server takes that one over Host (RFC 9112, section 3.2.2). So a
+        # request line naming another host is refused like a Host header that
+        # does, in every mode, before any placeholder is swapped.
+        for action, mode in (("enforce", "enforce"), ("open", "off")):
+            p = self.secret_proxy(action=action, name_check=mode)
+            t = self.decrypted(p)
+            t.sendall(b"GET https://other.example/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " +
+                      PH.encode() + b"\r\n\r\n")
+            got = t.recv(4096)
+            self.assertIn(b" 403 ", got, mode)
+            self.assertNotIn(b"ghp_real-value", got, mode)
+            t.close()
+            r = p.records("BOXEN-TLS-NAME-CHECK")[0]
+            self.assertEqual((r["reason"], r["tls_name"], r["enforced"]), ("host_mismatch", "other.example", True), mode)
+            p.stop()
+        # A port of digits int() doesn't take (², say) is another host, not
+        # an exception mitmproxy would log before sending the request on.
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        t.sendall(b"GET / HTTP/1.1\r\nHost: localhost:\xc2\xb2\r\nAuthorization: Bearer " + PH.encode() + b"\r\n\r\n")
+        got = t.recv(4096)
+        self.assertIn(b" 403 ", got)
+        self.assertNotIn(b"ghp_real-value", got)
+        t.close()
+        p.stop()
+        self.assertNotIn("Traceback", text(p.log_path))
+        # The absolute form naming the tunnel's own host is fine.
+        p = self.secret_proxy()
+        t = self.decrypted(p)
+        t.sendall(b"GET https://localhost:%d/ HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " % self.echo.port +
+                  PH.encode() + b"\r\n\r\n")
+        self.assertIn(b" 200 ", t.recv(4096))
+        t.close()
+
+    def test_secret_without_value(self):
+        p = self.secret_proxy(secrets=[("GH_TOKEN", PH, None, ["localhost"])])
+        t = self.decrypted(p)
+        status, body = self.ask(t, b"Authorization: Bearer " + PH.encode() + b"\r\n")
+        self.assertEqual(status, 403)
+        self.assertIn("has no value", body)
+        t.close()
+
+    def test_upload_cap_on_a_decrypted_host(self):
+        p = self.secret_proxy(limits="default 100000\n", cap="on")
+        t = self.decrypted(p)
+        self.assertEqual(self.ask(t, body=b"x" * 50000)[0], 200)
+        status, body = self.ask(t, body=b"x" * 80000)
+        self.assertEqual(status, 413, "refused before it's sent")
+        t.close()
+        self.assertEqual(p.records("BOXEN-UPLOAD-LIMIT")[0]["cut"], True)
+
+    def upgrade(self, t, protocol=b"websocket", target=b"/"):
+        t.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: " + protocol +
+                  b"\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n")
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = t.recv(1)
+            self.assertTrue(chunk, "closed before it switched protocols")
+            head += chunk
+        self.assertIn(b" 101 ", head)
+
+    def send_frames(self, t, count, size):
+        """Sends binary WebSocket messages one at a time, each once the server
+        has the one before. Returns the bytes the server says it got; fewer
+        than were sent when the connection closed."""
+        # The shortest length field that holds size, as RFC 6455 asks.
+        length = b"\xfe" + size.to_bytes(2, "big") if size < 65536 else b"\xff" + size.to_bytes(8, "big")
+        frame = b"\x82" + length + b"\0\0\0\0" + b"x" * size
+        got, buf = 0, b""
+        t.settimeout(10)
+        try:
+            for i in range(1, count + 1):
+                t.sendall(frame)
+                while got < i * len(frame):
+                    chunk = t.recv(4096)
+                    if not chunk:
+                        return got
+                    buf += chunk
+                    while len(buf) >= 10:
+                        got, buf = int.from_bytes(buf[2:10], "big"), buf[10:]
+        except (ConnectionError, ssl.SSLError):
+            pass
+        except socket.timeout:
+            self.fail("the client was left waiting")
+        return got
+
+    def test_upgraded_connections_are_counted(self):
+        # After a 101 there are no more requests to count, on a WebSocket or
+        # any other protocol: what the client sends then counts as it does in
+        # a tunnel that isn't decrypted.
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy()
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            sent = self.send_frames(t, 20, 32768)
+            self.assertGreaterEqual(sent, 20 * 32768, protocol)
+            t.close()
+            out = p.records("CANONICAL-PROXY-CN-CLOSE")[0]["bytes_out"]
+            self.assertGreaterEqual(out, sent, protocol)
+            self.assertLess(out, sent + 1000, protocol)
+            p.stop()
+            self.assertNotIn("exception", text(p.log_path))
+
+    def test_plain_http_upgrade_is_relayed(self):
+        # No tunnel to count it for, so it only has to work.
+        with socket.create_server(("127.0.0.1", 0)) as srv:
+            def serve():
+                c, _ = srv.accept()
+                with c:
+                    head = b""
+                    while b"\r\n\r\n" not in head:
+                        head += c.recv(4096)
+                    self.echo.upgraded(c, "websocket", b"")
+            threading.Thread(target=serve, daemon=True).start()
+            p = self.proxy()
+            with socket.create_connection(("127.0.0.1", p.port), timeout=10) as t:
+                self.upgrade(t, target=b"http://localhost:%d/" % srv.getsockname()[1])
+                self.assertGreaterEqual(self.send_frames(t, 3, 32768), 3 * 32768)
+        self.assertNotIn("exception", text(p.log_path))
+
+    def test_upload_cap_on_an_upgraded_connection(self):
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy(limits="default 100000\n", cap="on")
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            got = self.send_frames(t, 20, 32768)
+            self.assertGreater(got, 32768, protocol)
+            self.assertLess(got, 100000, protocol)
+            t.close()
+            self.assertEqual([r["cut"] for r in p.records("BOXEN-UPLOAD-LIMIT")], [True], protocol)
+            p.stop()
+            self.assertNotIn("exception", text(p.log_path))
+
+    @unittest.skipUnless(os.path.exists("/proc/self/statm"), "reads the proxy's memory from /proc")
+    def test_upgraded_connections_keep_no_history(self):
+        # An agent's generations share one memory limit, and a WebSocket can
+        # stay open for days: what it carried must not stay in memory.
+        def resident(p):
+            return int(text(f"/proc/{p.p.pid}/statm").split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy()
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            self.send_frames(t, 4, 1 << 20)
+            before = resident(p)
+            self.assertGreaterEqual(self.send_frames(t, 48, 1 << 20), 48 << 20, protocol)
+            self.assertLess(resident(p) - before, 16 << 20, protocol)
+            t.close()
+            p.stop()
+
+    def test_refusals_above_the_streaming_threshold(self):
+        # mitmproxy streams a body over 256k, and can't then answer with a
+        # response of bxn's own: such a refusal closes the connection instead,
+        # promptly, and nothing reaches the server.
+        big = 300000
+        p = self.secret_proxy(limits="default 100000\n", cap="on")
+        cases = (
+            ("the upload cap", b"Host: localhost\r\n"),
+            ("a request naming another host", b"Host: other.example\r\nAuthorization: Bearer " + PH.encode() + b"\r\n"),
+            ("a placeholder bound to another host", b"Host: localhost\r\nAuthorization: Bearer " + PH2.encode() + b"\r\n"),
+        )
+        for what, headers in cases:
+            t = self.decrypted(p)
+            t.settimeout(10)
+            t.sendall(b"POST / HTTP/1.1\r\n" + headers + b"Content-Length: %d\r\n\r\n" % big)
+            try:
+                got = t.recv(4096)
+            except (ConnectionError, ssl.SSLError):
+                got = b""
+            except socket.timeout:
+                self.fail(what + ": the client was left waiting")
+            self.assertNotIn(b" 200 ", got, what)
+            t.close()
+        self.assertNotIn("Traceback", text(p.log_path))
+        self.assertNotIn("NotImplementedError", text(p.log_path))
+
+    def test_secrets_without_an_authority_fail_to_start(self):
+        with self.assertRaises(AssertionError) as e:
+            Proxy(self.tmp.name, secrets=[("GH_TOKEN", PH, "v", ["localhost"])], ca=False)
+        self.assertIn("no certificate authority", str(e.exception))
+
     def test_handoff_and_drain(self):
         # Two generations on one inherited socket, as widen runs them.
         lst = socket.socket()
@@ -437,6 +778,36 @@ class ProxyTest(unittest.TestCase):
         g1.p.wait(10)
         self.assertEqual(g1.p.returncode, 0)
 
+    def test_second_sigterm_while_draining(self):
+        # The ctl's stop sends SIGTERM to a generation that may be draining
+        # already: it keeps draining, and only SIGKILL after TimeoutStopSec
+        # ends it early.
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(8)
+        self.addCleanup(lst.close)
+        ack_path = os.path.join(self.tmp.name, "ack3.sock")
+        if os.path.exists(ack_path):
+            os.unlink(ack_path)
+        ack = socket.socket(socket.AF_UNIX)
+        ack.bind(ack_path)
+        ack.listen(8)
+        ack.settimeout(30)
+        self.addCleanup(ack.close)
+        g = self.proxy(inherit=(lst, ack_path))
+        read_ack(ack)
+        status, s = g.connect("localhost", self.echo.port)
+        held = tls(s, "localhost", self.echo.ca)
+        g.p.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
+        g.p.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
+        self.assertIsNone(g.p.poll(), "a second SIGTERM ended the drain")
+        self.assertEqual(request(held, b"x"), {"body_bytes": 1})
+        held.close()
+        g.p.wait(10)
+        self.assertEqual(g.p.returncode, 0)
+
     def test_drain_ends_at_exit_timeout(self):
         lst = socket.socket()
         lst.bind(("127.0.0.1", 0))
@@ -451,7 +822,7 @@ class ProxyTest(unittest.TestCase):
         ack.settimeout(30)
         self.addCleanup(ack.close)
         g = self.proxy(inherit=(lst, ack_path), exit_timeout="2s")
-        ack.accept()[0].close()
+        read_ack(ack)
         status, s = g.connect("localhost", self.echo.port)
         self.addCleanup(s.close)
         g.p.send_signal(signal.SIGTERM)

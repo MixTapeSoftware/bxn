@@ -10,7 +10,7 @@ bxn runs on the host and manages boxes: Incus VMs or system containers, each wit
 ## Steps that belong to the user
 
 - **Anything that prompts:** `bxn -c` (pickers, token prompts), `bxn -e <box> <VAR>` (pastes a secret silently), and `bxn rm` when it finds unpushed work. Give the user the exact command. In Claude Code they can run it with `! <command>`.
-- **Secrets:** never put one in a command line, an echo or a pipe, and never repeat it back. If a secret was pasted into the chat, suggest rotating it.
+- **Secrets:** never put one in a command line, an echo or a pipe, and never repeat it back. If a secret was pasted into the chat, suggest rotating it. To give a box a credential for an HTTP API, suggest `bxn egress secret set <box> <NAME> <host>...` for the user to run: it reads the value from stdin, and the box holds only a placeholder in `$NAME` that its proxy swaps for the value on requests to those hosts. `bxn egress secret ls <box>` shows names and hosts, never values.
 - **Widening access or deleting:** ask first, naming the box and the host. That covers `egress allow --all`, `egress mode report|off`, `egress baseline <box> on`, `egress upload-cap <box> off`, `--insecure-network`, `bxn rm --force` and `bxn -ka`. Allow a host for one box (`bxn egress allow <box> <host>`) rather than every box.
 
 ## What can reach what
