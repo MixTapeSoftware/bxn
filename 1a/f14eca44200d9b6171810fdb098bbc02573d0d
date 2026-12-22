@@ -1,0 +1,35 @@
+egress/boxen-egress-ctl
+  s_9d390d60e50d13::t_1bb369a6f438b4 96-107,432,434,451,453-464,503,505-506,625,656,717
+tests/egress_ctl_state_test.sh
+  s_9d390d60e50d13::t_3cbcd3a136828e 411-456
+NETWORKING.md
+  s_9d390d60e50d13::t_1bb369a6f438b4 73
+egress/boxen-mitmproxy/test_proxy.py
+  s_9d390d60e50d13::t_cfc26dca591952 622-624
+  s_9d390d60e50d13::t_3cbcd3a136828e 103-105,118-127,610-621,625-658,676-705
+  s_9d390d60e50d13::t_ac14c71cc574e7 608-609,659-675
+  s_9d390d60e50d13::t_19e9b50579fd11 706
+egress/boxen-mitmproxy/main.py
+  s_9d390d60e50d13::t_1bb369a6f438b4 178-180,186
+egress/boxen-mitmproxy/addon.py
+  s_9d390d60e50d13::t_1bb369a6f438b4 19-21,33,38,131-144
+  s_9d390d60e50d13::t_198c6951510901 145
+tests/egress_secret_test.sh
+  s_9d390d60e50d13::t_ac14c71cc574e7 267-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1af14eca44200d9b6171810fdb098bbc02573d0d",
+  "prompts": {},
+  "sessions": {
+    "s_9d390d60e50d13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "efbecfae-3a3c-4d8e-9c39-ad99bc91d88d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Chad Fennell <chadfennell@users.noreply.github.com>"
+    }
+  }
+}
