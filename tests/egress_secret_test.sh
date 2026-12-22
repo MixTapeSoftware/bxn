@@ -200,7 +200,34 @@ incus config set "$E" user.boxen.egress.secrets-supported=1
 incus stop box >/dev/null
 run_in "v" secret set box TOKEN github.com
 assert_contains "a stopped container" "isn't running" "$OUT"
+assert_contains "saying how to start it" "incus start box" "$OUT"
 incus start box >/dev/null
+
+echo "a container stopped by a lockdown that didn't finish"
+# It can be stopped with its card still open, so only the lockdown may start
+# it: never a hint to.
+run mode box off
+FAKE_INCUS_FAIL_CALL='^config device (set|override) box eth0 security' run mode box enforce
+assert_eq "the lockdown stops partway" "STOPPED allow" "$(incus list "^box$" --format csv --columns s) $(cfg box devices.eth0.security.acls.default.egress.action)"
+run_in "v" secret set box TOKEN github.com
+assert_eq "a set is refused" "1" "$RC"
+assert_not_contains "without saying to start it" "incus start" "$OUT"
+assert_contains "but to finish the lockdown" "Finish it: bxn egress refresh box" "$OUT"
+FAKE_INCUS_FAIL_CALL='^config get box user[.]boxen[.]egress[.]transition$' run_in "v" secret set box TOKEN github.com
+assert_not_contains "nor when that can't be read" "incus start" "$OUT"
+run refresh box
+assert_eq "which locks it and starts it" "RUNNING reject" "$(incus list "^box$" --format csv --columns s) $(cfg box devices.eth0.security.acls.default.egress.action)"
+# The same with a value the egress container lost: the lockdown can't finish
+# with it, and a set needs a running container, so the way out is an rm.
+run mode box off
+run_in "v" secret set box LOST_TOKEN github.com
+rm -f "$CTL"/box/secret.LOST_TOKEN.*
+run mode box enforce
+assert_eq "a lockdown without a secret's value stops" "1 STOPPED" "$RC $(incus list "^box$" --format csv --columns s)"
+run_in "v" secret set box LOST_TOKEN github.com
+assert_contains "a set names the way out" "bxn egress secret rm box <NAME>" "$OUT"
+run secret rm box LOST_TOKEN
+assert_eq "which finishes the lockdown" "0 RUNNING reject" "$RC $(incus list "^box$" --format csv --columns s) $(cfg box devices.eth0.security.acls.default.egress.action)"
 
 echo "a name ~/.zshenv already exports"
 zshenv="$FAKE_INCUS_STATE/instances/box/root/home/$(id -un)/.zshenv"

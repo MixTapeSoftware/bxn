@@ -692,6 +692,18 @@ need_allowlist() {
     error "$1 has no allowlist (set one with: bxn egress mode $1 enforce)"
 }
 
+# A lockdown that didn't finish leaves its container stopped, maybe with its
+# card still open, and only the lockdown may start it (bxn's behind_barrier),
+# so this never says to. A barrier that can't be read counts as one.
+need_running() {
+  local c="$1" t
+  egress_running "$c" && return 0
+  t="$(incus config get "$c" user.boxen.egress.transition 2>/dev/null)" || t=unknown
+  [[ -z "$t" || "$t" == none ]] ||
+    error "$c is partway through turning its allowlist on, so it stays stopped. Finish it: bxn egress refresh $c. If that stops at a secret with no value stored, remove the secret: bxn egress secret rm $c <NAME>"
+  error "$c isn't running. Start it first: incus start $c"
+}
+
 # Limits and the cap reach a proxy only once its egress container runs a
 # build with the upload watch; one set up earlier gets it at its update.
 need_upload_watch() {
@@ -802,7 +814,7 @@ cmd_secret() {
       h="$(egress_host "$h")" || error "Not a hostname bxn accepts: $h"
       hosts+="${hosts:++}$h"
     done
-    egress_running "$c" || error "$c isn't running. Start it first: incus start $c"
+    need_running "$c"
     # bxn -e and --gh-token put an export of the real value in ~/.zshenv, and
     # a login shell takes that over the placeholder: the value would stay in
     # the container. Only whether the line is there is read, never the value.

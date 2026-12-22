@@ -345,7 +345,7 @@ cmd_gen() {
           valid_host "$h" && [[ "$h" != \** ]] || die "bad host for secret $name: $h"
         done
         [[ -s "$(secret_file "$agent" "$name" "$rev")" ]] ||
-          die "no value stored for $agent's secret $name; set it again on the host: bxn egress secret set $agent $name $sh"
+          die "no value stored for $agent's secret $name; set it again on the host: bxn egress secret set $agent $name $sh (that needs $agent running; if it's stopped, remove the secret first: bxn egress secret rm $agent $name)"
         secrets+="$name $ph $rev $sh"$'\n' ;;
       *)
         valid_host "$host" || die "bad hostname: $host"

@@ -140,6 +140,7 @@ if out="$(printf '%s\n' a.example "$line" | bash "$SANDBOX/ctl" gen api enforce 
   echo "FAIL: gen took a secret with no stored value"; exit 1
 fi
 [[ "$out" == *"no value stored for api's secret GH_TOKEN"* ]]
+[[ "$out" == *"bxn egress secret set api GH_TOKEN "* && "$out" == *"bxn egress secret rm api GH_TOKEN"* ]]
 echo 'ok: gen refuses a secret whose value was never stored'
 printf 'ghp_value\n' | bash "$SANDBOX/ctl" secret-set api GH_TOKEN 0123456789abcdef
 [[ "$(cat "$SANDBOX/credstore/boxen.api.secret.GH_TOKEN.0123456789abcdef")" == ghp_value ]]
