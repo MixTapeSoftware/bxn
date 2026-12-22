@@ -70,7 +70,7 @@ bxn egress secret rm my-project GH_TOKEN # open connections through its proxy en
 - **Echoes.** A service that sends the credential back in a response (some token endpoints, some error pages) hands it to the container. The proxy doesn't scrub responses.
 - **Decrypted traffic on the trusted side.** The egress container sees those requests in the clear. It writes no URL, header or body to its log, and it is the side the container can't reach.
 - **Clients that pin certificates or bring their own trust store** fail on a secret's hosts, and only there. The JVM, and Python tools that use `certifi` without honouring `REQUESTS_CA_BUNDLE`, need the certificate at `/usr/local/share/ca-certificates/bxn-egress.crt` added by hand.
-- **The upload watch on a decrypted host** counts each request as it is sent. A request with a declared length that would go over the limit is refused up front. A streamed body of no declared length can't be cut partway, so when the cap is on, the request after it is refused instead.
+- **The upload watch on a decrypted host** counts each request as it is sent. A request with a declared length that would go over the limit is refused up front. A streamed body of no declared length can't be cut partway, so when the cap is on, the request after it is refused instead. A WebSocket, or any other protocol a request switches to, is relayed untouched from then on and counted as it is sent, and the cap closes it as it closes a tunnel.
 
 ## Watching for trouble
 

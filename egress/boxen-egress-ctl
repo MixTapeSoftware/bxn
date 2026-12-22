@@ -93,6 +93,18 @@ check_unit() { echo "boxen-check_$1@$2.service"; }
 agent_slice() { printf 'boxen-agent_%s.slice\n' "$(systemd-escape "$1")"; }
 current() { cat "$(agent_dir "$1")/current" 2>/dev/null || echo none; }
 set_current() { echo "$2" > "$(agent_dir "$1")/current.new" && mv "$(agent_dir "$1")/current.new" "$(agent_dir "$1")/current"; }
+# The same, for an answer the host picks widen or tighten by. "none" there
+# means nothing is allowed or bound, so nothing can have been taken away: only
+# a record that says so may give it, never one that can't be read.
+read_current() {
+  local f cur
+  f="$(agent_dir "$1")/current"
+  [[ -e "$f" ]] || { echo none; return 0; }
+  cur="$(cat "$f" 2>/dev/null)" || cur=""
+  [[ "$cur" == none || ( "$cur" =~ ^[0-9]+$ && -d "$(gen_dir "$1" "$cur")" ) ]] ||
+    die "could not read $1's current generation"
+  echo "$cur"
+}
 # The probe must get the default decision, so no allowlist may name it.
 names_probe() { [[ "$1" == "$PROBE_HOST" ]] || { [[ "$1" == \*.* ]] && [[ "$PROBE_HOST" == *"${1#\*}" ]]; }; }
 
@@ -417,8 +429,9 @@ CertStore.create_store(Path(sys.argv[1]), "mitmproxy", 2048, organization="bxn",
 # secret-rm), or one whose set stopped before its record. Generations still
 # draining took their values when they started; boot starts only the current
 # one. So the store holds nothing that nothing will use.
+# Fails, naming them, when some can't be deleted; the others still go.
 prune_secrets() {
-  local agent="$1" cur f name bound="" b
+  local agent="$1" cur f name bound="" b left=""
   cur="$(current "$agent")"
   [[ "$cur" == none ]] && return 0
   b="$(gen_dir "$agent" "$cur")/secrets"
@@ -435,8 +448,20 @@ prune_secrets() {
     # capitals, digits and _, and revisions hex, so nothing in one is a
     # pattern. A value under any other revision is one no generation from
     # now on will load.
-    [[ $'\n'"$bound"$'\n' == *$'\n'"$name"$'\n'* ]] || rm -f "$f"
+    [[ $'\n'"$bound"$'\n' == *$'\n'"$name"$'\n'* ]] || rm -f "$f" 2>/dev/null || left+=" $name"
   done
+  [[ -z "$left" ]] || { echo "$left"; return 1; }
+}
+
+# The end of a change whose new generation serves. The change went through, so
+# a failure here is said, never returned: the host would take it for a change
+# that didn't, and put a looser mode's record back while the proxy runs it.
+finish_change() {
+  local agent="$1" gen="$2" left
+  rm -f "$(stopping_file "$agent")" ||
+    echo "boxen-egress-ctl: $agent/$gen serves, but its record of the generations it replaced could not be deleted; the next change tries again" >&2
+  left="$(prune_secrets "$agent")" ||
+    echo "boxen-egress-ctl: $agent/$gen serves, but stored secret values nothing uses any more could not be deleted:$left; the next change tries again" >&2
 }
 
 # The certificate the agent's container trusts, without its key.
@@ -475,9 +500,10 @@ cmd_secret_rm() {
 cmd_secrets() {
   local cur
   valid_agent "$1"
-  cur="$(current "$1")"
+  cur="$(read_current "$1")" || exit 1
   [[ "$cur" == none ]] && return 0
-  [[ -f "$(gen_dir "$1" "$cur")/secrets" ]] || return 0
+  # No file: the generation binds nothing.
+  [[ -e "$(gen_dir "$1" "$cur")/secrets" ]] || return 0
   awk 'NF >= 4 { printf "%s", $1; for (i = 4; i <= NF; i++) printf " %s", $i; print "" }' "$(gen_dir "$1" "$cur")/secrets"
 }
 
@@ -596,8 +622,7 @@ cmd_widen() {
   set_stopping "$agent" "$gen $(current "$agent")"
   set_current "$agent" "$gen"
   for g in $old; do systemctl kill --kill-whom=main --signal=SIGTERM "$(gen_unit "$agent" "$g")" 2>/dev/null || true; done
-  rm -f "$(stopping_file "$agent")"
-  prune_secrets "$agent"
+  finish_change "$agent" "$gen"
 }
 
 cmd_tighten() {
@@ -628,8 +653,7 @@ cmd_tighten() {
   left="$(stopping_left "$agent" | tr '\n' ' ')"
   [[ -z "${left// /}" ]] ||
     die "tighten $agent/$gen: it serves, but old generations still run: $left; status says stopping until a later command stops them"
-  rm -f "$(stopping_file "$agent")"
-  prune_secrets "$agent"
+  finish_change "$agent" "$gen"
 }
 
 # Ends every generation and confirms none is left.
@@ -690,7 +714,7 @@ cmd_status() {
 cmd_hosts() {
   local cur
   valid_agent "$1"
-  cur="$(current "$1")"
+  cur="$(read_current "$1")" || exit 1
   [[ "$cur" == none ]] && return 0
   awk '/^  allowed_domains:/ {d=1; next} d && /^    - / {h=$2; gsub(/"/, "", h); print h; next} {d=0}' \
     "$(gen_dir "$1" "$cur")/acl.yaml"

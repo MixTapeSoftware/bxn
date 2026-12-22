@@ -100,6 +100,9 @@ class Echo:
                     if not chunk:
                         return
                     body += chunk
+                if "upgrade" in seen:
+                    self.upgraded(t, seen["upgrade"], body)
+                    return
                 out = {"body_bytes": len(body)}
                 for k in ("authorization", "x-api-key"):
                     if k in seen:
@@ -110,6 +113,16 @@ class Echo:
             pass
         finally:
             c.close()
+
+
+    def upgraded(self, t, protocol, early):
+        """Switches protocols, then answers each read with how many bytes
+        have come since, in one WebSocket frame."""
+        t.sendall(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n" % protocol.encode())
+        total = len(early)
+        while chunk := t.recv(65536):
+            total += len(chunk)
+            t.sendall(b"\x82\x08" + total.to_bytes(8, "big"))
 
 
 class Proxy:
@@ -591,6 +604,105 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 413, "refused before it's sent")
         t.close()
         self.assertEqual(p.records("BOXEN-UPLOAD-LIMIT")[0]["cut"], True)
+
+    def upgrade(self, t, protocol=b"websocket", target=b"/"):
+        t.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: " + protocol +
+                  b"\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n")
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = t.recv(1)
+            self.assertTrue(chunk, "closed before it switched protocols")
+            head += chunk
+        self.assertIn(b" 101 ", head)
+
+    def send_frames(self, t, count, size):
+        """Sends binary WebSocket messages one at a time, each once the server
+        has the one before. Returns the bytes the server says it got; fewer
+        than were sent when the connection closed."""
+        # The shortest length field that holds size, as RFC 6455 asks.
+        length = b"\xfe" + size.to_bytes(2, "big") if size < 65536 else b"\xff" + size.to_bytes(8, "big")
+        frame = b"\x82" + length + b"\0\0\0\0" + b"x" * size
+        got, buf = 0, b""
+        t.settimeout(10)
+        try:
+            for i in range(1, count + 1):
+                t.sendall(frame)
+                while got < i * len(frame):
+                    chunk = t.recv(4096)
+                    if not chunk:
+                        return got
+                    buf += chunk
+                    while len(buf) >= 10:
+                        got, buf = int.from_bytes(buf[2:10], "big"), buf[10:]
+        except (ConnectionError, ssl.SSLError):
+            pass
+        except socket.timeout:
+            self.fail("the client was left waiting")
+        return got
+
+    def test_upgraded_connections_are_counted(self):
+        # After a 101 there are no more requests to count, on a WebSocket or
+        # any other protocol: what the client sends then counts as it does in
+        # a tunnel that isn't decrypted.
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy()
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            sent = self.send_frames(t, 20, 32768)
+            self.assertGreaterEqual(sent, 20 * 32768, protocol)
+            t.close()
+            out = p.records("CANONICAL-PROXY-CN-CLOSE")[0]["bytes_out"]
+            self.assertGreaterEqual(out, sent, protocol)
+            self.assertLess(out, sent + 1000, protocol)
+            p.stop()
+            self.assertNotIn("exception", text(p.log_path))
+
+    def test_plain_http_upgrade_is_relayed(self):
+        # No tunnel to count it for, so it only has to work.
+        with socket.create_server(("127.0.0.1", 0)) as srv:
+            def serve():
+                c, _ = srv.accept()
+                with c:
+                    head = b""
+                    while b"\r\n\r\n" not in head:
+                        head += c.recv(4096)
+                    self.echo.upgraded(c, "websocket", b"")
+            threading.Thread(target=serve, daemon=True).start()
+            p = self.proxy()
+            with socket.create_connection(("127.0.0.1", p.port), timeout=10) as t:
+                self.upgrade(t, target=b"http://localhost:%d/" % srv.getsockname()[1])
+                self.assertGreaterEqual(self.send_frames(t, 3, 32768), 3 * 32768)
+        self.assertNotIn("exception", text(p.log_path))
+
+    def test_upload_cap_on_an_upgraded_connection(self):
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy(limits="default 100000\n", cap="on")
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            got = self.send_frames(t, 20, 32768)
+            self.assertGreater(got, 32768, protocol)
+            self.assertLess(got, 100000, protocol)
+            t.close()
+            self.assertEqual([r["cut"] for r in p.records("BOXEN-UPLOAD-LIMIT")], [True], protocol)
+            p.stop()
+            self.assertNotIn("exception", text(p.log_path))
+
+    @unittest.skipUnless(os.path.exists("/proc/self/statm"), "reads the proxy's memory from /proc")
+    def test_upgraded_connections_keep_no_history(self):
+        # An agent's generations share one memory limit, and a WebSocket can
+        # stay open for days: what it carried must not stay in memory.
+        def resident(p):
+            return int(text(f"/proc/{p.p.pid}/statm").split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        for protocol in (b"websocket", b"other"):
+            p = self.secret_proxy()
+            t = self.decrypted(p)
+            self.upgrade(t, protocol)
+            self.send_frames(t, 4, 1 << 20)
+            before = resident(p)
+            self.assertGreaterEqual(self.send_frames(t, 48, 1 << 20), 48 << 20, protocol)
+            self.assertLess(resident(p) - before, 16 << 20, protocol)
+            t.close()
+            p.stop()
 
     def test_refusals_above_the_streaming_threshold(self):
         # mitmproxy streams a body over 256k, and can't then answer with a

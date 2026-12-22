@@ -408,6 +408,52 @@ ctl tighten a 3
 assert_eq "once the retry goes through, the old value goes" "no" "$([[ -e "$S/credstore/boxen.a.secret.TOK.1111111111111111" ]] && echo yes || echo no)"
 assert_eq "and the new one stays" "new" "$(cat "$S/credstore/boxen.a.secret.TOK.2222222222222222" 2>/dev/null)"
 
+echo "a value that can't be deleted once a change went through"
+# The new generation serves by then, so the change itself went through: a
+# failure would have the host put a looser mode's record back while the
+# proxy runs it. A directory in a value's place is one rm -f can't delete.
+printf 'new' | ctl secret-set a TOK 2222222222222222
+mkdir "$S/credstore/boxen.a.secret.STALE.4444444444444444"
+gen a report 4444dddd h1.example.com h2.example.com "secret TOK $PH 2222222222222222 h1.example.com" >/dev/null
+run widen a 4
+assert_eq "the widen says it went through" "0" "$RC"
+assert_eq "as it did" "4 report yes" "$(ctl status a | cut -f3,5,6 | tr '\t' ' ')"
+assert_contains "and names what is left" "STALE.4444444444444444" "$OUT"
+printf 'old' | ctl secret-set a TOK 1111111111111111
+gen a enforce 5555eeee h1.example.com "secret TOK $PH 2222222222222222 h1.example.com" >/dev/null
+run tighten a 5
+assert_eq "so does a tighten" "0" "$RC"
+assert_contains "naming it too" "STALE.4444444444444444" "$OUT"
+assert_eq "with only the new generation running" "5" "$(active_gens a)"
+assert_eq "one that can't be deleted doesn't keep the others" "no" "$([[ -e "$S/credstore/boxen.a.secret.TOK.1111111111111111" ]] && echo yes || echo no)"
+assert_eq "and the bound one stays" "new" "$(cat "$S/credstore/boxen.a.secret.TOK.2222222222222222" 2>/dev/null)"
+rmdir "$S/credstore/boxen.a.secret.STALE.4444444444444444"
+
+echo "a current generation that can't be read"
+# The host compares these lists with the ones it wants to choose between
+# widen and tighten. Read as "none", a removed secret or host would look
+# like nothing was taken away, and its old generation would drain, serving.
+assert_eq "its secrets, read" "TOK h1.example.com" "$(ctl secrets a)"
+assert_eq "its hosts, read" "h1.example.com" "$(ctl hosts a)"
+mv "$S/etc/agents/a/current" "$S/etc/agents/a/current.real"
+mkdir "$S/etc/agents/a/current"
+for what in secrets hosts; do
+  run "$what" a
+  assert_eq "$what fails when the record can't be read" "1" "$RC"
+  assert_contains "saying so" "could not read a's current generation" "$OUT"
+done
+rmdir "$S/etc/agents/a/current"
+: > "$S/etc/agents/a/current"
+run secrets a
+assert_eq "and when it holds no generation" "1" "$RC"
+echo 99 > "$S/etc/agents/a/current"
+run secrets a
+assert_eq "or one that isn't there" "1" "$RC"
+echo none > "$S/etc/agents/a/current"
+run secrets a
+assert_eq "none recorded is no error" "0 " "$RC $OUT"
+mv "$S/etc/agents/a/current.real" "$S/etc/agents/a/current"
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

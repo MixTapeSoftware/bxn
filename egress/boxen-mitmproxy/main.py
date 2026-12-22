@@ -175,11 +175,15 @@ async def run(args) -> int:
         onboarding=False,
         # Plain HTTP bodies stream through instead of being held in memory.
         stream_large_bodies="256k",
+        # A WebSocket is relayed and counted like any other protocol a
+        # request switches to (addon.py, relay_upgrades), never read.
+        websocket=False,
     )
     if pol.upstream_ca:
         opts.update(ssl_verify_upstream_trusted_ca=pol.upstream_ca)
     resolver = mitmproxy_rs.dns.DnsResolver(name_servers=pol.resolvers or None, use_hosts_file=True)
     boxen = addon.Boxen(pol, name_check, watch, resolver, swapper)
+    boxen.relay_upgrades()
     master.addons.add(boxen)
 
     loop = asyncio.get_running_loop()

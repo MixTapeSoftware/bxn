@@ -264,6 +264,19 @@ assert_eq "but box's proxy no longer allows it" "" "$(grep -x 'narrow.example' "
 run refresh box
 eg secret rm box KEEP_TOKEN >/dev/null 2>&1
 
+echo "a revocation that can't tell what the proxy binds now"
+# Without that list it can't know whether to widen or tighten, and a widen
+# would leave the old generation draining with the secret.
+run_in "v" secret set box SEEN_TOKEN github.com
+g="$(gen_of box)"
+FAKE_INCUS_FAIL_EXEC='boxen-egress-ctl secrets ' run secret rm box SEEN_TOKEN
+assert_eq "it fails" "1" "$RC"
+assert_contains "saying the proxy may still use it" "SEEN_TOKEN is out of box's record, but its proxy may still use it" "$OUT"
+assert_eq "the proxy keeps its generation" "$g" "$(gen_of box)"
+run secret rm box SEEN_TOKEN
+assert_eq "the retry goes through" "0" "$RC"
+assert_contains "by tightening" "tighten box " "$(last_change)"
+
 echo "lockdown of a stopped container whose last secret went while it was stopped"
 run mode box off
 run_in "v" secret set box OFF_TOKEN github.com

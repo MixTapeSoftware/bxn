@@ -16,7 +16,9 @@
 #                       tunnel to a host a secret is bound to, once its
 #                       ClientHello names that host. Each request must name
 #                       the same host, gets its placeholders swapped for their
-#                       values, and is counted for the upload watch.
+#                       values, and is counted for the upload watch. Once one
+#                       switches protocols (a WebSocket, say), what follows is
+#                       relayed untouched and counted, as in any other tunnel.
 #
 # Log records are JSON lines on stderr, with the fields smokescreen's had, so
 # boxen-egress-ctl's check, log and uploads read them unchanged. They hold
@@ -28,10 +30,12 @@ import json
 import socket
 import sys
 import time
+import types
 
 from mitmproxy import http
 from mitmproxy.proxy import commands, events, layer
 from mitmproxy.proxy.layers import ClientTLSLayer, ServerTLSLayer
+from mitmproxy.proxy.layers import http as http_layers
 from mitmproxy.proxy.layers.tcp import TCPLayer, TcpMessageInjected
 from mitmproxy.proxy.utils import expect
 
@@ -123,6 +127,21 @@ class Boxen:
         self.resolver = resolver
         self.tunnels: dict[str, Tunnel] = {}  # by server connection id
         self.client_tunnel: dict[str, str] = {}  # client id -> server id
+
+    def relay_upgrades(self) -> None:
+        """Counts what a client sends after a 101 switched protocols, when
+        no request is left to count. mitmproxy makes that connection's layer
+        itself, so its HTTP layer is given this one to make instead. It needs
+        mitmproxy's websocket option off (main.py), or a WebSocket gets
+        mitmproxy's own layer, which reads each message and keeps them all in
+        memory until the connection closes. Plain HTTP has no tunnel and
+        isn't counted, before a 101 or after."""
+        def upgraded(context) -> TCPLayer:
+            t = self.tunnels.get(self.client_tunnel.get(context.client.id, ""))
+            if t is None:
+                return TCPLayer(context, ignore=True)
+            return CountedTunnel(context, t, self.watch)
+        http_layers.tcp = types.SimpleNamespace(TCPLayer=upgraded)
 
     # --- connections ---------------------------------------------------------
 
